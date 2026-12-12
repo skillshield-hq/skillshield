@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- The README is now available in Spanish at `docs/translations/README.es.md`, linked from a "Read this in" line under the badges. (#308, by @pablodt00)
+
 ## [1.5.0] - 2026-12-12
 
 ### Upgrade notes
