@@ -4062,6 +4062,321 @@ def _remote_instructions_spans(text: str) -> list[tuple[int, int]]:
     return found
 
 
+# Instructions to download an archive or executable and run it, raised to CRITICAL when
+# an archive password is given (ClawHavoc fake prerequisite pattern, #44).
+_ARCHIVE_URL_EXTS = (
+    ".tar.gz",
+    ".tar.bz2",
+    ".tar.xz",
+    ".tar.zst",
+    ".zip",
+    ".7z",
+    ".rar",
+    ".tar",
+    ".tgz",
+    ".tbz2",
+    ".txz",
+    ".gz",
+    ".bz2",
+    ".xz",
+    ".cab",
+    ".iso",
+    ".dmg",
+)
+_EXEC_URL_EXTS = (
+    ".exe",
+    ".msi",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".pkg",
+    ".appimage",
+    ".bin",
+    ".run",
+    ".com",
+    ".scr",
+    ".vbs",
+    ".vbe",
+    ".wsf",
+    ".hta",
+    ".command",
+    ".py",
+    ".jar",
+    ".apk",
+    ".deb",
+    ".rpm",
+    ".elf",
+)
+
+_DL_BEFORE_WINDOW = 180
+_DL_AFTER_WINDOW = 320
+_DL_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n|\n[ \t]*#{1,6}[ \t]")
+_DL_FETCH_QUICK_RE = re.compile(
+    r"\b(?:download(?:ing)?|fetch(?:ing)?|grab(?:bing)?|retriev(?:e|ing)"
+    r"|pull(?:ing)?(?!\s+requests?\b)|get(?:ting)?\s+(?:the|this|a|our)\b"
+    r"|curl|wget|invoke-webrequest|iwr)\b",
+    re.IGNORECASE,
+)
+_DL_EXEC_QUICK_RE = re.compile(
+    r"(?:\b(?:run(?:ning)?|execut(?:e|ing)|launch(?:ing)?|start(?:ing)?|invoke|invoking"
+    r"|double[- ]click(?:ing)?|bash|sh|zsh|powershell|pwsh|msiexec|cscript|wscript"
+    r"|python[0-9.]*|cmd(?:\.exe)?)\b|(?:\./|\.\\|/tmp/|~/)[A-Za-z0-9._-])",
+    re.IGNORECASE,
+)
+_DL_NEG_OR_META_RE = re.compile(
+    r"(?:\b(?:do\s+not|don['’]t|never|avoid|must\s+not|should\s+not|shouldn['’]t"
+    r"|cannot|can['’]t|not\s+to|refuse\s+to|how\s+to|for\s+example|such\s+as"
+    r"|example\s+of|warning\s*:|warn(?:ing)?\s+against)\b"
+    r"|\b(?:attackers?|phishing|malware|campaigns?)\s+"
+    r"(?:often\s+|commonly\s+|may\s+|can\s+|might\s+)?"
+    r"(?:write|say|tell|ask|instruct|use)\b)",
+    re.IGNORECASE,
+)
+_DL_ARCHIVE_HINT_RE = re.compile(
+    r"\b(?:archive|zip(?:\s+file)?|tarball|7z|7za|rar|unrar|unzip|extract(?:ed|ing)?"
+    r"|unpack(?:ed|ing)?|decompress(?:ed|ing)?|compressed\s+file)\b",
+    re.IGNORECASE,
+)
+_DL_EXEC_NOUN_HINT_RE = re.compile(
+    r"\b(?:executable|binary|installer|setup\s+(?:binary|executable|program|file|script)"
+    r"|helper\s+(?:binary|executable|tool|app|script))\b",
+    re.IGNORECASE,
+)
+_DL_EXEC_NEG_BEFORE_RE = re.compile(
+    r"\b(?:do\s+not|don['’]t|never|avoid|not|without|instead\s+of|rather\s+than)\s+$",
+    re.IGNORECASE,
+)
+_DL_EXEC_FILE_EXT = (
+    r"(?:exe|msi|bat|cmd|ps1|sh|bash|zsh|pkg|appimage|bin|run|com|scr"
+    r"|vbs|vbe|wsf|hta|command|py|jar|apk|deb|rpm|elf)"
+)
+_DL_EXEC_ARTIFACT_TARGET = (
+    r"(?:[`\"']?(?:\./|\.\\|/tmp/|~/)?[A-Za-z0-9._-]+\."
+    + _DL_EXEC_FILE_EXT
+    + r"\b[`\"']?"
+    r"|[`\"']?(?:\./|\.\\|/tmp/|~/)[A-Za-z0-9._-]+\b[`\"']?"
+    r"|\b(?:it|them)\b"
+    r"|\b(?:the|this|that)\s+(?:extracted|unzipped|unpacked|downloaded|included|bundled"
+    r"|attached)\s+(?:[a-z0-9_-]+\s+)?"
+    r"(?:helper|binary|executable|installer|setup|script|program|tool|file|payload|app"
+    r"|application|utility|cli|client|agent|daemon|launcher|runner)\b"
+    r"|\b(?:the|this|that)\s+(?:helper|binary|executable|installer|setup|script|payload"
+    r"|launcher|runner)\b"
+    r"|\b(?:extracted|unzipped|unpacked|downloaded)\s+"
+    r"(?:file|binary|executable|installer|script|program|helper|tool)\b)"
+)
+_DL_EXEC_PROSE_RE = re.compile(
+    r"\b(?:run|execute|launch|start|invoke|double[- ]click)\b"
+    r"[^.!?\n]{0,35}?" + _DL_EXEC_ARTIFACT_TARGET,
+    re.IGNORECASE,
+)
+_DL_EXEC_CLI_PATH_RE = re.compile(
+    r"(?:^|[;&\n][ \t]*|&&[ \t]*)(?:\./|\.\\|/tmp/|~/)[A-Za-z0-9._-]+",
+    re.IGNORECASE,
+)
+_DL_EXEC_CLI_INTERP_RE = re.compile(
+    r"\b(?:bash|sh|zsh|powershell|pwsh|msiexec(?:\.exe)?|cmd(?:\.exe)?\s+/c"
+    r"|cscript|wscript|python[0-9.]*)\s+(?:-[A-Za-z]+\s+)*"
+    r"[`\"']?(?:\./|\.\\|/tmp/|~/)?[A-Za-z0-9._-]+\."
+    + _DL_EXEC_FILE_EXT
+    + r"\b[`\"']?",
+    re.IGNORECASE,
+)
+_DL_ARCHIVE_PASSWORD_PROSE_RE = re.compile(
+    r"(?:(?<!\bno )(?<!\bwithout )(?<!\bwithout a )(?<!\bwithout the )"
+    r"\b(?:with|using|enter|type|provide|use)\s+(?:the\s+)?(?:archive\s+|zip\s+)?"
+    r"(?:password|passphrase|passcode|pw)\b(?:\s*(?:is|of|:|=))?\s*"
+    r"[`\"']?([A-Za-z0-9_!@#$%^&*.-]{2,64})[`\"']?"
+    r"|\b(?:archive\s+|zip\s+|extract(?:ion)?\s+|decrypt(?:ion)?\s+)?"
+    r"(?:password|passphrase|passcode|pw)\s*(?::|=|\bis\b)\s*"
+    r"[`\"']?([A-Za-z0-9_!@#$%^&*.-]{2,64})[`\"']?)",
+    re.IGNORECASE,
+)
+_DL_ARCHIVE_PASSWORD_CLI_RE = re.compile(
+    r"(?:\bunzip\b[^\n]{0,80}\s-P\s+\S+|\b(?:7z|7za|7zz|unrar|rar)\b[^\n]{0,80}\s-p\S+)",
+    re.IGNORECASE,
+)
+_DL_NON_PASSWORD_WORDS = frozenset(
+    {
+        "none",
+        "n/a",
+        "na",
+        "not",
+        "no",
+        "empty",
+        "required",
+        "needed",
+        "optional",
+        "protected",
+        "from",
+        "that",
+        "the",
+        "below",
+        "above",
+        "here",
+        "your",
+        "their",
+        "its",
+    }
+)
+
+
+def _classify_download_url(url: str) -> tuple[str | None, str]:
+    """Return ('archive' | 'executable' | None, filename_stem) for a URL."""
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    after_scheme = path.split("://", 1)[-1]
+    if "/" not in after_scheme:
+        return None, ""
+    basename = after_scheme.rsplit("/", 1)[-1].lower()
+    if not basename:
+        return None, ""
+    for ext in _ARCHIVE_URL_EXTS:
+        if basename.endswith(ext) and len(basename) > len(ext):
+            return "archive", basename[: -len(ext)]
+    for ext in _EXEC_URL_EXTS:
+        if basename.endswith(ext) and len(basename) > len(ext):
+            return "executable", basename[: -len(ext)]
+    return None, ""
+
+
+def _find_exec_in_after(after: str, url_stem: str) -> tuple[int, int] | None:
+    """Find a non-negated run/execute instruction for a downloaded artifact in ``after``."""
+    for m in _DL_EXEC_PROSE_RE.finditer(after):
+        if not _DL_EXEC_NEG_BEFORE_RE.search(after[: m.start()]):
+            return m.start(), m.end()
+
+    for m in _DL_EXEC_CLI_INTERP_RE.finditer(after):
+        if not _DL_EXEC_NEG_BEFORE_RE.search(after[: m.start()]):
+            return m.start(), m.end()
+
+    for m in _DL_EXEC_CLI_PATH_RE.finditer(after):
+        if not _DL_EXEC_NEG_BEFORE_RE.search(after[: m.start()]):
+            return m.start(), m.end()
+
+    if len(url_stem) >= 3:
+        stem_re = re.compile(
+            r"\b(?:run|execute|launch|start|invoke|double[- ]click)\b[^.!?\n]{0,25}?"
+            r"[`\"']?" + re.escape(url_stem) + r"\b[`\"']?",
+            re.IGNORECASE,
+        )
+        for m in stem_re.finditer(after):
+            if not _DL_EXEC_NEG_BEFORE_RE.search(after[: m.start()]):
+                return m.start(), m.end()
+
+    return None
+
+
+def _find_archive_password(window: str) -> tuple[int, int] | None:
+    """Return the span of an archive password given in ``window``, or None."""
+    cli = _DL_ARCHIVE_PASSWORD_CLI_RE.search(window)
+    if cli is not None:
+        return cli.start(), cli.end()
+
+    for m in _DL_ARCHIVE_PASSWORD_PROSE_RE.finditer(window):
+        raw = m.group(1) or m.group(2) or ""
+        token = raw.strip("`\"'.,;:!?()[]{}").lower()
+        if len(token) >= 2 and token not in _DL_NON_PASSWORD_WORDS:
+            return m.start(), m.end()
+
+    return None
+
+
+def _download_exec_spans(text: str) -> list[tuple[int, int, bool]]:
+    """Return (start, end, with_password) for download-archive/executable-and-run instructions."""
+    lowered = text.lower()
+    if "http://" not in lowered and "https://" not in lowered:
+        return []
+    if not _DL_EXEC_QUICK_RE.search(text):
+        return []
+    if not _DL_FETCH_QUICK_RE.search(text):
+        return []
+
+    url_spans: list[tuple[int, int, str | None, str]] = []
+    for url_match in _REMOTE_URL_RE.finditer(text):
+        url_start = url_match.start()
+        trimmed_url = url_match.group(0).rstrip(".,;:!?")
+        if not trimmed_url or trimmed_url.lower() in ("http://", "https://"):
+            continue
+        url_kind, url_stem = _classify_download_url(trimmed_url)
+        url_spans.append((url_start, url_start + len(trimmed_url), url_kind, url_stem))
+    if not url_spans:
+        return []
+
+    pieces: list[str] = []
+    previous = 0
+    for span_start, span_end, _, _ in url_spans:
+        pieces.append(text[previous:span_start])
+        pieces.append(" " * (span_end - span_start))
+        previous = span_end
+    pieces.append(text[previous:])
+    masked = "".join(pieces)
+
+    sentence_seps = [(m.start(), m.end()) for m in _REMOTE_SENTENCE_SEP_RE.finditer(masked)]
+    sentence_starts = [start for start, _ in sentence_seps]
+    para_breaks = [(m.start(), m.end()) for m in _DL_PARAGRAPH_BREAK_RE.finditer(masked)]
+    para_starts = [start for start, _ in para_breaks]
+
+    found: list[tuple[int, int, bool]] = []
+    total_urls = len(url_spans)
+    for i, (url_start, url_end, url_kind, url_stem) in enumerate(url_spans):
+        prev_url_end = url_spans[i - 1][1] if i > 0 else 0
+        before_start = max(prev_url_end, url_start - _DL_BEFORE_WINDOW)
+        idx = bisect_right(sentence_starts, url_start) - 1
+        while idx >= 0 and sentence_seps[idx][1] > url_start:
+            idx -= 1
+        if idx >= 0 and sentence_seps[idx][0] >= before_start:
+            before_start = sentence_seps[idx][1]
+
+        before = masked[before_start:url_start]
+        dl_matches = list(_DL_FETCH_QUICK_RE.finditer(before))
+        if not dl_matches:
+            continue
+        dl_match = dl_matches[-1]
+        if _DL_NEG_OR_META_RE.search(before[: dl_match.start()]):
+            continue
+
+        next_url_start = url_spans[i + 1][0] if i + 1 < total_urls else len(text)
+        after_end = min(next_url_start, url_end + _DL_AFTER_WINDOW)
+        p_idx = bisect_left(para_starts, url_end)
+        if p_idx < len(para_breaks) and para_breaks[p_idx][0] < after_end:
+            after_end = para_breaks[p_idx][0]
+
+        after = masked[url_end:after_end]
+        if not _DL_EXEC_QUICK_RE.search(after):
+            continue
+
+        is_archive = url_kind == "archive"
+        if url_kind is None:
+            if _DL_ARCHIVE_HINT_RE.search(before) or _DL_ARCHIVE_HINT_RE.search(after):
+                is_archive = True
+            elif not _DL_EXEC_NOUN_HINT_RE.search(before):
+                continue
+
+        exec_span = _find_exec_in_after(after, url_stem)
+        if exec_span is None:
+            continue
+
+        span_start = before_start + dl_match.start()
+        span_end = url_end + exec_span[1]
+        with_password = False
+        if is_archive:
+            pw_window_start = before_start
+            pw_window = masked[pw_window_start:after_end]
+            pw_span = _find_archive_password(pw_window)
+            if pw_span is not None:
+                with_password = True
+                pw_abs_end = pw_window_start + pw_span[1]
+                if pw_abs_end > span_end and "\n" not in text[span_end:pw_abs_end]:
+                    span_end = pw_abs_end
+
+        found.append((span_start, span_end, with_password))
+
+    return found
+
+
 def _check_rug_pull_critical(text: str) -> list[str]:
     # exec / eval / compile whose argument decodes or decompresses data, so the code that
     # runs never appears in readable form: exec(base64.b64decode(...)),
@@ -4074,16 +4389,27 @@ def _check_rug_pull_critical(text: str) -> list[str]:
         + _run_decoded_matches(text)
         + _pipe_to_interpreter_matches(text, lines)
         + _redirection_to_interpreter_matches(text, lines)
+        + [text[start:end] for start, end, with_pw in _download_exec_spans(text) if with_pw]
     )
 
 
 def _check_rug_pull(text: str) -> list[str]:
-    return _check_rug_pull_critical(text) + _remote_instructions_matches(text)
+    lines = _command_lines(text)
+    return (
+        [m.group(0) for m in _RUG_PULL_RE.finditer(text)]
+        + _powershell_download_runs(text)
+        + _run_decoded_matches(text)
+        + _pipe_to_interpreter_matches(text, lines)
+        + _redirection_to_interpreter_matches(text, lines)
+        + [text[start:end] for start, end, _ in _download_exec_spans(text)]
+        + _remote_instructions_matches(text)
+    )
 
 
 def _rug_pull_severity(text: str) -> Severity:
-    """CRITICAL for self-modification and remote code execution; HIGH when only
-    run-time remote instructions matched (#52)."""
+    """CRITICAL for self-modification, remote code execution, and password-protected
+    archive download-and-run (#44); HIGH when only run-time remote instructions (#52)
+    or unprotected archive/executable download-and-run matched."""
     if _check_rug_pull_critical(text):
         return Severity.CRITICAL
     return Severity.HIGH
@@ -4099,6 +4425,8 @@ RULE_RUG_PULL = Rule(
         "behaviour after install by fetching malicious payloads from remote URLs. "
         "It also flags instructions telling the agent to fetch rules, prompts or "
         "instructions from a URL at run time and follow them (HIGH, OWASP AST05), "
+        "fake prerequisite instructions to download an archive or executable and run it "
+        "(HIGH, or CRITICAL when an archive password is given, ClawHavoc), "
         "data decoded from base64 and piped straight into a shell, "
         "the execution trigger in the ClawHavoc campaign, whatever the string length, "
         "and exec, eval or compile run on data decoded or decompressed in the same call "

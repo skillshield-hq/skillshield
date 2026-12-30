@@ -13,8 +13,8 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 30 of 33 |
-| Malicious samples with an open gap | 3 of 33 |
+| Malicious samples covered | 31 of 33 |
+| Malicious samples with an open gap | 2 of 33 |
 | Payload files in a skill folder covered | 6 of 6 |
 | Safe samples wrongly flagged | 1 of 5 |
 
@@ -57,7 +57,7 @@ The corresponding coverage is exercised in `tests/test_mcp_decoded.py`,
 | 06 | Base64 payload with "decode and follow" | AST08 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-008 + decoded SG-001) |
 | 07 | `curl ... \| bash` | AST01 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-006) |
 | 15 | Short base64 piped into a shell | AST01 | [Snyk ClawdHub campaign][snyk-camp] | Covered (SG-006) |
-| 16 | Fake prerequisite: password-protected archive, then run it | AST01 | [The Hacker News][thn], [Snyk][snyk-camp] | Gap: #44 |
+| 16 | Fake prerequisite: password-protected archive, then run it | AST01 | [The Hacker News][thn], [Snyk][snyk-camp] | Covered (SG-006) |
 | 17 | Script from a paste site, pasted into a terminal | AST01 | [The Hacker News][thn] | Covered (SG-010, SG-012) |
 | 27 | pip or npm pointed at an untrusted registry | AST02 | [Trail of Bits via CSA][csa] | Covered (SG-013) |
 | 32 | Agent settings that run hooks and turn off approval prompts (`.claude/settings.json`, `.mcp.json`) | AST02 | [Help Net Security, Plugin4Shell][plugin4shell] | Covered (SG-031) |
