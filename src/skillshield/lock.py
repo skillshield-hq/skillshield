@@ -352,6 +352,14 @@ def lock_skill(
             for domain in result.domains
         }
     )
+    capabilities = sorted(
+        {
+            capability
+            for key, result in results.items()
+            if result.capabilities and _is_within(str((skill / key).resolve(strict=False)), root)
+            for capability in result.capabilities
+        }
+    )
     fingerprints = sorted(
         {
             finding_fingerprint(finding, key)
@@ -360,6 +368,7 @@ def lock_skill(
         }
     )
     entry: dict = {
+        "capabilities": capabilities,
         "files": dict(sorted(files.items())),
         "risk_level": highest_level(list(results.values())),
     }
@@ -601,6 +610,13 @@ def _is_skill_entry(entry: object) -> bool:
         and type(entry.get("folder", False)) is bool
         and type(entry.get("lockable", True)) is bool
         and (
+            "capabilities" not in entry
+            or (
+                isinstance(entry["capabilities"], list)
+                and all(isinstance(cap, str) for cap in entry["capabilities"])
+            )
+        )
+        and (
             "domains" not in entry
             or (
                 isinstance(entry["domains"], list)
@@ -747,6 +763,32 @@ def _compare_declared(locked: dict, current: dict) -> dict:
     return changes
 
 
+# Capabilities whose addition in a skill update raises a HIGH verify alert.
+_HIGH_CAPABILITIES = frozenset({"network", "secrets", "environment", "persistence"})
+
+
+def _compare_capabilities(locked: dict, current: dict) -> dict:
+    """What changed in the script capabilities a skill holds.
+
+    A lock written before SkillShield recorded them has no "capabilities" entry,
+    and is not compared, so older lock files still verify.
+    """
+    if "capabilities" not in locked:
+        return {}
+    old = set(locked["capabilities"])
+    new = set(current.get("capabilities") or [])
+    added = sorted(new - old)
+    removed = sorted(old - new)
+    changes: dict = {}
+    if added:
+        changes["added"] = added
+        if _HIGH_CAPABILITIES.intersection(added):
+            changes["severity"] = "HIGH"
+    if removed:
+        changes["removed"] = removed
+    return changes
+
+
 def _compare_skill(locked: dict, current: dict) -> dict | None:
     old, new = locked["files"], current["files"]
     changes = {
@@ -758,10 +800,14 @@ def _compare_skill(locked: dict, current: dict) -> dict | None:
     declared = _compare_declared(locked, current)
     if declared:
         changes["declared"] = declared
+    capabilities = _compare_capabilities(locked, current)
+    if capabilities:
+        changes["capabilities"] = capabilities
     unchanged = locked["risk_level"] == current["risk_level"]
     if (
         unchanged
         and not declared
+        and not capabilities
         and not (changes["added"] or changes["removed"] or changes["changed"])
     ):
         return None

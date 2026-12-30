@@ -65,6 +65,7 @@ def test_locks_every_file_of_one_skill(workdir, monkeypatch):
     assert lock["skillshield_version"] == __version__
     assert lock["skills"] == {
         "skills/weather": {
+            "capabilities": [],
             "declared": {},
             "files": {
                 "SKILL.md": _sha(b"# Weather\n"),
@@ -219,6 +220,7 @@ def test_exact_bytes(workdir, monkeypatch, clock):
         '  "locked_at": "2026-11-21T20:00:00Z",\n'
         '  "skills": {\n'
         '    "skills/weather": {\n'
+        '      "capabilities": [],\n'
         '      "declared": {},\n'
         '      "files": {\n'
         f'        "SKILL.md": "{digest}"\n'

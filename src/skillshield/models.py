@@ -88,6 +88,7 @@ class SkillScanResult:
     # that needs a password.
     unscanned_members: list[str] = field(default_factory=list)
     domains: dict[str, dict[str, Any]] = field(default_factory=dict)
+    capabilities: list[str] = field(default_factory=list)
 
     @property
     def is_safe(self) -> bool:

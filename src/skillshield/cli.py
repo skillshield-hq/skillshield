@@ -232,6 +232,7 @@ def _emit_batch(report, args, source: str | None = None) -> int:
                     "skill": r.skill_name,
                     "risk_level": r.risk_level,
                     "risk_score": r.risk_score,
+                    **({"capabilities": r.capabilities} if r.capabilities else {}),
                     **({"error": r.error} if r.error else {}),
                     **({"scan_warning": r.scan_warning} if not r.scan_complete else {}),
                     "findings": [
@@ -311,6 +312,7 @@ def _emit_installed(installed, args) -> int:
                     "path": r.file_path,
                     "risk_level": r.risk_level,
                     "risk_score": r.risk_score,
+                    **({"capabilities": r.capabilities} if r.capabilities else {}),
                     **({"error": r.error} if r.error else {}),
                     **({"scan_warning": r.scan_warning} if not r.scan_complete else {}),
                     "findings": [
@@ -359,6 +361,7 @@ def _emit_single(results, args, source: str | None = None) -> int:
             "skill": results[0].skill_name,
             "risk_level": results[0].risk_level,
             "risk_score": results[0].risk_score,
+            **({"capabilities": results[0].capabilities} if results[0].capabilities else {}),
             **({"error": results[0].error} if results[0].error else {}),
             **({"scan_warning": results[0].scan_warning} if not results[0].scan_complete else {}),
             **({"unscanned": results[0].unscanned_members} if results[0].unscanned_members else {}),
@@ -815,6 +818,17 @@ def _print_declared(declared: dict) -> None:
             print(f"    current: {new}")
 
 
+def _print_capabilities(capabilities: dict) -> None:
+    """What script capabilities changed in a skill."""
+    if capabilities.get("added"):
+        caps = ", ".join(_shown(cap) for cap in capabilities["added"])
+        suffix = "  (HIGH)" if capabilities.get("severity") == "HIGH" else ""
+        print(f"  capabilities added    {caps}{suffix}")
+    if capabilities.get("removed"):
+        caps = ", ".join(_shown(cap) for cap in capabilities["removed"])
+        print(f"  capabilities removed  {caps}")
+
+
 _SERVER_PARTS = {"args": "arguments", "url": "URL", "env": "environment variables"}
 
 
@@ -857,11 +871,15 @@ def _print_verify(report: dict, lock_file: str) -> None:
         return
     risk_changed = False
     tools_added = 0
+    caps_added_high = 0
     for key, changes in report["skills"].items():
         print(_shown(key))
         declared = changes.get("declared") or {}
         _print_declared(declared)
         tools_added += bool(declared.get("tools_added"))
+        capabilities = changes.get("capabilities") or {}
+        _print_capabilities(capabilities)
+        caps_added_high += capabilities.get("severity") == "HIGH"
         for kind in ("added", "removed", "changed"):
             for name in changes[kind]:
                 print(f"  {kind:<8} {_shown(name)}")
@@ -884,10 +902,15 @@ def _print_verify(report: dict, lock_file: str) -> None:
             f"{versions['current']}; new or changed rules can change a risk level."
         )
     if report["changed"]:
-        tools = f"; HIGH: {tools_added} skill(s) added allowed tools" if tools_added else ""
+        high_notes = []
+        if tools_added:
+            high_notes.append(f"HIGH: {tools_added} skill(s) added allowed tools")
+        if caps_added_high:
+            high_notes.append(f"HIGH: {caps_added_high} skill(s) added high-risk capabilities")
+        suffix = f"; {'; '.join(high_notes)}" if high_notes else ""
         print(
             f"\nChanged since {_shown(lock_file)}: {len(report['skills'])} skill(s) changed, "
-            f"{len(report['new_skills'])} new, {len(report['missing_skills'])} missing{tools}"
+            f"{len(report['new_skills'])} new, {len(report['missing_skills'])} missing{suffix}"
         )
     else:
         print(f"No changes since {_shown(lock_file)}")

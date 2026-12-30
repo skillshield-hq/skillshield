@@ -25,6 +25,7 @@ from skillshield.archives import (
     office_text,
     read_archive_file,
 )
+from skillshield.capabilities import script_capabilities
 from skillshield.domains import extract_domains
 from skillshield.frontmatter import parse_frontmatter, source_lines
 from skillshield.mcp import ListingError, ToolListing, parse_listing
@@ -2310,6 +2311,7 @@ class SkillScanner:
             # that cannot be read is never reported as SAFE.
             result.risk_level = "ERROR"
             result.error = broken
+        result.capabilities = sorted({cap.name for cap in script_capabilities(text, p.name)})
         return result
 
     def _scan_archive(self, path: Path) -> SkillScanResult:
@@ -2329,6 +2331,7 @@ class SkillScanner:
             )
         merged: dict[str, Finding] = {}
         domains: dict[str, dict] = {}
+        capabilities: set[str] = set()
         warnings = [f"{name} was not read in full: {limit}" for limit in contents.limits]
         errors = [f"cannot read {name}: {error}" for error in contents.errors]
         # Listed whichever rules run, so a filtered SG-041 does not leave them unmentioned.
@@ -2379,6 +2382,7 @@ class SkillScanner:
             for domain, details in result.domains.items():
                 seen = domains.setdefault(domain, {"count": 0, "lines": [1]})
                 seen["count"] += details.get("count", 0)
+            capabilities.update(result.capabilities)
             if result.error:
                 errors.append(f"{label}: {result.error}")
             if result.scan_warning:
@@ -2406,6 +2410,7 @@ class SkillScanner:
             scan_complete=not warning,
             scan_warning=warning,
             domains=domains,
+            capabilities=sorted(capabilities),
             unscanned_members=unscanned,
         )
 

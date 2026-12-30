@@ -200,6 +200,13 @@ def results_to_sarif(results: list[SkillScanResult]) -> dict[str, Any]:
                 "toolExecutionNotifications": notifications,
             }
         ]
+    capabilities = {
+        (scan_result.file_path or scan_result.skill_name): scan_result.capabilities
+        for scan_result in results
+        if scan_result.capabilities
+    }
+    if capabilities:
+        run.setdefault("properties", {})["capabilities"] = capabilities
 
     return {
         "$schema": _SARIF_SCHEMA,

@@ -32,7 +32,7 @@ skillshield scan ./skills/
 
 ## JSON
 
-For one file, the output has `skill`, `risk_level`, `risk_score` and `findings`. Each finding has `id`, `name`, `severity`, `tags`, `description`, `remediation`, up to 3 `snippets` and up to 5 `line_numbers`.
+For one file, the output has `skill`, `risk_level`, `risk_score` and `findings`, plus `capabilities` when the file is a script (or archive containing scripts) with detected capabilities (`environment`, `network`, `persistence`, `secrets`, `shell`). Each finding has `id`, `name`, `severity`, `tags`, `description`, `remediation`, up to 3 `snippets` and up to 5 `line_numbers`.
 
 ```bash
 skillshield scan SKILL.md --format json
@@ -169,3 +169,8 @@ skillshield scan ./skills/ --format sarif > skillshield.sarif
 - Each result has one location per matched line, up to 5. A finding with no line numbers, such as a plain-text SG-011 match, points at line 1. Decoded MCP metadata matches, including SG-011, use the tool’s start line.
 - The rule list in the log always holds all 52 rules.
 - What the scan did not open, archive members such as `skill/a.zip!payload.exe` included, is listed in `runs[0].properties.unscanned`. That list can be empty for a scan that is not complete, so check `runs[0].invocations` too: a file read only in part has a `warning` notification there, and a file that could not be read an `error` one. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.
+- When any scanned file has detected script capabilities, `runs[0].properties.capabilities` maps each skill path or name to its sorted list of capability names (`environment`, `network`, `persistence`, `secrets`, `shell`).
+
+## Lock file (`skillshield.lock`)
+
+Each locked skill entry includes a sorted `capabilities` list of the script capabilities detected across its files (`[]` when none are found). During `skillshield verify`, adding `network`, `secrets`, `environment` or `persistence` is reported at `HIGH` severity (`capabilities.severity = "HIGH"` in JSON), while other capability changes (such as adding `shell` or removing a capability) are reported without `HIGH`. Lock files written before `capabilities` was recorded still verify cleanly.
