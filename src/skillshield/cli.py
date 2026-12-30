@@ -931,6 +931,29 @@ def cmd_verify(args) -> int:
     return 1 if report["changed"] else 0
 
 
+def cmd_inventory(args) -> int:
+    from skillshield.inventory import collect_inventory, render_inventory
+
+    output = render_inventory(collect_inventory(), fmt=args.format)
+    if args.output:
+        target = Path(args.output)
+        if not target.name or target.is_dir():
+            print(
+                f"Error: --output {_shown(args.output)} must be a file path, not a directory",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(output, encoding="utf-8")
+        except OSError as exc:
+            print(f"Error: {_shown(str(exc))}", file=sys.stderr)
+            return 2
+        return 0
+    sys.stdout.write(output)
+    return 0
+
+
 def cmd_rules(args) -> None:
     from skillshield.rules import ALL_RULES
 
@@ -988,6 +1011,7 @@ Examples:
   skillshield accept docs/ --reason "Attack phrases quoted as examples"
   skillshield check "ignore all previous instructions"
   skillshield rules
+  skillshield inventory --format cyclonedx -o aibom.cdx.json
   skillshield lock ./skills/
   skillshield verify ./skills/
   skillshield verify ./skills/ --rescan --fail-on high
@@ -1170,6 +1194,31 @@ Examples:
         help="With --rescan, accept findings listed in this trusted file",
     )
     p_verify.set_defaults(func=cmd_verify)
+
+    # inventory
+    p_inventory = sub.add_parser(
+        "inventory",
+        help="Export a deterministic inventory of installed skills, agent files, and MCP servers",
+        description=(
+            "Discover installed agent skills, instruction files, and MCP server "
+            "configurations, hash them using the same rules as lock, scan them for "
+            "findings, and export deterministic JSON or CycloneDX 1.6 output."
+        ),
+    )
+    p_inventory.add_argument(
+        "--format",
+        choices=["json", "cyclonedx"],
+        default="json",
+        help="Output format (default: json)",
+    )
+    p_inventory.add_argument(
+        "--output",
+        "-o",
+        default=None,
+        metavar="FILE",
+        help="Write UTF-8 output to FILE instead of stdout",
+    )
+    p_inventory.set_defaults(func=cmd_inventory)
 
     # rules
     p_rules = sub.add_parser("rules", help="List all detection rules")
