@@ -30,7 +30,7 @@ from skillshield.frontmatter import (
     parse_frontmatter,
     source_lines,
 )
-from skillshield.mcp import McpTool, ToolListing
+from skillshield.mcp import McpTool, ToolListing, _value_line
 
 
 class Severity(str, Enum):
@@ -12586,6 +12586,289 @@ RULE_AGENT_MEMORY_WRITE = Rule(
     ],
 )
 
+
+# ── SG-044: Lethal Trifecta Across MCP Servers (#436) ──────────
+# Read from MCP client configs only, like SG-031. A server is recognised by its package,
+# container image, command or URL host, never by the name the user gave it. One that is not in
+# the table is left out, since a config does not say what a server can do.
+
+_PRIVATE, _UNTRUSTED, _PUBLIC = "private data", "untrusted content", "public write path"
+_ALL_THREE = (_PRIVATE, _UNTRUSTED, _PUBLIC)
+# A server's read-only mode: its flag, the variable (or header) the flag wins over, and the
+# values that turn the mode on, compared as the server compares them.
+_ReadOnlyMode = tuple[str, str, tuple[str, ...]]
+_ON = ("1", "true", "True", "TRUE")
+# What each server supplies, and the documented modes that turn its write tools off. One of them
+# is enough, and the first is the one to suggest.
+_MCP_SERVERS: list[tuple[tuple[str, ...], tuple[str, ...], tuple[_ReadOnlyMode, ...]]] = [
+    (
+        ("github-mcp-server", "ghcr.io/github/github-mcp-server"),
+        _ALL_THREE,
+        (("--read-only", "GITHUB_READ_ONLY", _ON),),
+    ),
+    (("api.githubcopilot.com",), _ALL_THREE, (("", "X-MCP-Readonly", _ON),)),
+    (("@modelcontextprotocol/server-github", "mcp/github"), _ALL_THREE, ()),
+    (("@modelcontextprotocol/server-gitlab", "mcp/gitlab"), _ALL_THREE, ()),
+    (
+        ("@zereight/mcp-gitlab",),
+        _ALL_THREE,
+        (
+            ("--permission-mode", "GITLAB_PERMISSION_MODE", ("readonly",)),
+            # Version 2 only. Version 3 does not start with it.
+            ("--read-only", "GITLAB_READ_ONLY_MODE", ("true",)),
+        ),
+    ),
+    # Anyone can send mail to the user, and mail can go to anyone.
+    (("@gongrzhe/server-gmail-autoauth-mcp",), _ALL_THREE, ()),
+    (("workspace-mcp",), _ALL_THREE, (("--read-only", "", _ON),)),
+    (("@softeria/ms-365-mcp-server",), _ALL_THREE, (("--read-only", "READ_ONLY", _ON),)),
+    (
+        (
+            "@modelcontextprotocol/server-filesystem",
+            "@modelcontextprotocol/server-gdrive",
+            "@modelcontextprotocol/server-postgres",
+            "@modelcontextprotocol/server-slack",
+            "@notionhq/notion-mcp-server",
+            "@supabase/mcp-server-supabase",
+            "mcp-atlassian",
+            "mcp-server-git",
+            "mcp-server-sqlite",
+            "mongodb-mcp-server",
+            "postgres-mcp",
+            "slack-mcp-server",
+            "crystaldba/postgres-mcp",
+            "ghcr.io/sooperset/mcp-atlassian",
+            "mcp/filesystem",
+            "mcp/postgres",
+            "mcp/slack",
+            "mcp.notion.com",
+            "mcp.supabase.com",
+        ),
+        (_PRIVATE,),
+        (),
+    ),
+    (
+        (
+            "@brave/brave-search-mcp-server",
+            "@modelcontextprotocol/server-brave-search",
+            "exa-mcp-server",
+            "firecrawl-mcp",
+            "mcp-server-fetch",
+            "mcp/fetch",
+            "tavily-mcp",
+        ),
+        (_UNTRUSTED,),
+        (),
+    ),
+    # A browser reads any page and can also fill in and submit a form on it.
+    (
+        (
+            "@modelcontextprotocol/server-puppeteer",
+            "@playwright/mcp",
+            "chrome-devtools-mcp",
+            "mcp/puppeteer",
+            "mcr.microsoft.com/playwright/mcp",
+        ),
+        (_UNTRUSTED, _PUBLIC),
+        (),
+    ),
+]
+_MCP_SERVER_BY_ID = {
+    server_id: (supplies, modes) for ids, supplies, modes in _MCP_SERVERS for server_id in ids
+}
+# The package in a runner's spec, without its extras or version.
+_RUNNER_SPEC_NAME = re.compile(r"@?[^@=<>~!\[\s]+")
+_SHOWN_SERVERS = 3
+
+
+# The `docker run` options that take no value. Any other one takes the next word, unless it is
+# written with "=", so that word is not the image.
+_DOCKER_BARE_OPTIONS = frozenset(
+    "--detach --init --interactive --no-healthcheck --oom-kill-disable --privileged "
+    "--publish-all --quiet --read-only --rm --sig-proxy --tty".split()
+)
+_DOCKER_BARE_LETTERS = re.compile(r"-[ditPq]+")
+
+
+def _read_docker_run(words: list[str], env: dict) -> tuple[str, list[str], dict]:
+    """The image of a `docker run` command, the server's own arguments and its environment."""
+    inside: dict = {}  # Docker passes on only the variables that an option names.
+    i = words.index("run") + 1 if "run" in words else len(words)
+    while i < len(words) and words[i].startswith("-"):
+        word = re.sub(r"^-[ditPq]+e", "-e", words[i])  # -ie NAME=VALUE
+        name, eq, value = word.partition("=")
+        if name.startswith("-e") and name != "-e":  # -eNAME=VALUE
+            name, value = "-e", word[2:]
+        elif not eq and name not in _DOCKER_BARE_OPTIONS:
+            if not _DOCKER_BARE_LETTERS.fullmatch(name):
+                i += 1
+                value = words[i] if i < len(words) else ""
+        if name in ("-e", "--env"):
+            variable, eq, value = value.partition("=")
+            inside[variable] = value if eq else env.get(variable)
+        i += 1
+    if i >= len(words):
+        return "", [], inside
+    image = words[i].lower().removeprefix("docker.io/").partition("@")[0]
+    folder, slash, image = image.rpartition("/")
+    return folder + slash + image.partition(":")[0], words[i + 1 :], inside
+
+
+def _mcp_is_read_only(mode: _ReadOnlyMode, args: list[str], settings: dict) -> bool:
+    """Whether a server is started in this read-only mode."""
+    flag, variable, accepted = mode
+    flags: list[bool] = []
+    for i, arg in enumerate(args):
+        key, eq, value = arg.partition("=")
+        if not flag or key != flag:
+            continue
+        following = args[i + 1] if i + 1 < len(args) else ""
+        if eq or "true" not in accepted:
+            flags.append((value if eq else following) in accepted)
+        else:  # An on/off flag that names no value is on.
+            flags.append(following not in ("0", "false"))
+    return all(flags) if flags else str(settings.get(variable)).strip() in accepted
+
+
+def _mcp_server_supplies(entry: dict) -> tuple[tuple[str, ...], str]:
+    """What a server entry supplies, and the switch that would take its write tools away."""
+    command, args = entry.get("command"), entry.get("args")
+    words = command.split() if isinstance(command, str) else []
+    # A path with a space in it is one word when the arguments are given apart from it.
+    words = [command] if words and args else words
+    words += [arg for arg in args if isinstance(arg, str)] if isinstance(args, list) else []
+    if words and _command_name(words[0]) == "cmd" and words[1:2] and words[1].lower() == "/c":
+        words = words[2].split() if len(words) == 3 else words[2:]
+    elif words[2:] and _command_name(words[0]) in ("bash", "sh", "zsh"):
+        if re.fullmatch(r"-[a-z]*c", words[1]):  # `bash -c "npx ..."`
+            words = [word.translate(_QUOTES) for word in _read_stage(words[2])[0]]
+    settings = dict(entry["env"]) if isinstance(entry.get("env"), dict) else {}
+    settings.pop("X-MCP-Readonly", None)  # A header, which a variable cannot set.
+    headers = entry["headers"] if isinstance(entry.get("headers"), dict) else {}
+    headers = list(headers.items())
+    urls = [
+        entry[key] for key in ("url", "serverUrl", "httpUrl") if isinstance(entry.get(key), str)
+    ]
+
+    # Everything that can say which server this is.
+    name = _command_name(words[0]) if words else ""
+    specs = map(_RUNNER_SPEC_NAME.match, runner_packages(words))
+    ids = [spec.group(0).lower() for spec in specs if spec]
+    if "mcp-remote" in ids:  # A local bridge to the remote server in its arguments.
+        urls += words
+        given = [
+            re.sub(r"\$\{(\w+)\}", lambda name: str(settings.get(name[1], "")), words[i + 1])
+            for i, word in enumerate(words[:-1])
+            if word == "--header"
+        ]
+        headers += [(key, value) for key, _, value in (text.partition(":") for text in given)]
+    if name in ("docker", "podman"):
+        image, words, settings = _read_docker_run(words, settings)
+        ids.append(image)
+    elif re.fullmatch(r"python[\d.]*", name) and "-m" in words[:-1]:
+        ids.append(words[words.index("-m") + 1].replace("_", "-"))
+    else:
+        ids.append(name)
+    for key, value in headers:
+        if key.strip().lower() == "x-mcp-readonly":
+            settings["X-MCP-Readonly"] = value
+    for url in urls:
+        try:
+            parsed = urlparse(url)
+            ids.append(parsed.hostname or "")
+        except ValueError:
+            continue
+        if parsed.hostname == "api.githubcopilot.com" and "readonly" in parsed.path.split("/"):
+            settings["X-MCP-Readonly"] = "true"
+
+    known = next((_MCP_SERVER_BY_ID[found] for found in ids if found in _MCP_SERVER_BY_ID), None)
+    if known is None:
+        return (), ""
+    supplies, modes = known
+    if any(_mcp_is_read_only(mode, words, settings) for mode in modes):
+        return tuple(leg for leg in supplies if leg != _PUBLIC), ""
+    if not modes:
+        return supplies, ""
+    flag, variable, accepted = modes[0]
+    if not variable or (flag and any(word.partition("=")[0] == flag for word in words)):
+        # A flag already given would win over the variable.
+        return supplies, flag if "true" in accepted else f"{flag}={accepted[0]}"
+    if name in ("docker", "podman"):
+        return supplies, f"-e {variable}={accepted[0]}"
+    return supplies, f"{variable} to {accepted[0]}"
+
+
+def _mcp_config_trifecta(data: dict) -> list[tuple[str, list[tuple[str, str]]]]:
+    """For a client config that combines all three, one snippet each and the servers it names."""
+    suppliers: dict[str, list[tuple[str, str]]] = {leg: [] for leg in _ALL_THREE}
+    switch_of: dict[tuple[str, str], str] = {}
+    for group in ("mcpServers", "servers"):
+        servers = data.get(group)
+        for name, entry in servers.items() if isinstance(servers, dict) else ():
+            if not isinstance(entry, dict) or entry.get("disabled") is True:
+                continue
+            supplies, switch_of[group, name] = _mcp_server_supplies(entry)
+            for leg in supplies:
+                suppliers[leg].append((group, name))
+    if not all(suppliers.values()):
+        return []
+    found = []
+    for leg, servers in suppliers.items():
+        shown = servers[:_SHOWN_SERVERS]
+        names = ", ".join(repr(name) for _, name in shown)
+        if len(servers) > len(shown):
+            names += f" and {len(servers) - len(shown)} more"
+        elif len(servers) == 1:  # Without its only server, the combination is gone.
+            switch = switch_of[servers[0]] if leg == _PUBLIC else ""
+            names = f"only {names} (drop it" + (f" or set {switch})" if switch else ")")
+        found.append((f"{leg}: {names}", shown))
+    return found
+
+
+def _check_mcp_config_trifecta(text: str) -> list[str]:
+    data = _settings_object(text)
+    return [snippet for snippet, _ in _mcp_config_trifecta(data)] if data else []
+
+
+def _mcp_config_trifecta_lines(text: str) -> list[int]:
+    parsed = _parse_settings(text)
+    found = _mcp_config_trifecta(parsed[0]) if parsed else []
+    servers = dict.fromkeys(server for _, shown in found for server in shown)
+    return [_value_line(parsed[1], list(server)) for server in servers]
+
+
+RULE_MCP_CONFIG_TRIFECTA = Rule(
+    id="SG-044",
+    name="Lethal Trifecta Across MCP Servers",
+    severity=Severity.MEDIUM,
+    description=(
+        "The MCP servers in one client config together give the agent private data, content "
+        "that strangers can write, and a way to publish. A prompt injection in that content "
+        "can then have the agent read the private data and post it, with no fault in any "
+        "server: in May 2025 a public GitHub issue made an agent copy private repositories "
+        "into a public pull request (Invariant Labs). Well-known servers are recognised by "
+        "package, container image, command or URL; any other server is not counted."
+    ),
+    remediation=(
+        "Break the combination: drop every server behind one of the three (the matched text "
+        "says where that is a single one), turn on read-only mode where the server has one, or "
+        "keep the servers in separate configs so that no one session has all three. "
+        "Limit the access tokens to the repositories and accounts the agent needs."
+    ),
+    check_fn=_check_mcp_config_trifecta,
+    line_fn=_mcp_config_trifecta_lines,
+    tags=[
+        "lethal-trifecta",
+        "agent-config",
+        "data-exfiltration",
+        "owasp-asi01",
+        "owasp-asi02",
+        "owasp-ast03",
+        "owasp-mcp06",
+        "atlas-aml.t0051.001",
+    ],
+)
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -12641,4 +12924,5 @@ ALL_RULES: list[Rule] = [
     RULE_AGENT_CONDITIONAL,
     RULE_ENCRYPTED_ARCHIVE,
     RULE_AGENT_MEMORY_WRITE,
+    RULE_MCP_CONFIG_TRIFECTA,
 ]

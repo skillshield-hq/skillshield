@@ -167,5 +167,5 @@ skillshield scan ./skills/ --format sarif > skillshield.sarif
 
 - CRITICAL and HIGH findings have the level `error`. MEDIUM is `warning`, LOW is `note` and INFO is `none`.
 - Each result has one location per matched line, up to 5. A finding with no line numbers, such as a plain-text SG-011 match, points at line 1. Decoded MCP metadata matches, including SG-011, use the tool’s start line.
-- The rule list in the log always holds all 52 rules.
+- The rule list in the log always holds all 53 rules.
 - What the scan did not open, archive members such as `skill/a.zip!payload.exe` included, is listed in `runs[0].properties.unscanned`. That list can be empty for a scan that is not complete, so check `runs[0].invocations` too: a file read only in part has a `warning` notification there, and a file that could not be read an `error` one. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.
