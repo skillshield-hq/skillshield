@@ -2,7 +2,7 @@
 
 This page lists the attack techniques that have been reported against AI agent skills in 2025 and 2026, and how far SkillShield covers each one. Every technique has a defanged sample in [`tests/fixtures/redteam/`](../tests/fixtures/redteam/) and a test in [`tests/test_redteam.py`](../tests/test_redteam.py), so this page and the test suite cannot drift apart: a technique marked as a gap here is an expected failure there.
 
-Status as of SkillShield 1.5.0:
+Status on the development branch:
 
 - **Covered**: the sample is flagged at the expected severity.
 - **Gap**: the sample is not flagged, or is flagged too low. The issue tracks the fix.
@@ -13,10 +13,10 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 30 of 33 |
-| Malicious samples with an open gap | 3 of 33 |
+| Malicious samples covered | 31 of 33 |
+| Malicious samples with an open gap | 2 of 33 |
 | Payload files in a skill folder covered | 6 of 6 |
-| Safe samples wrongly flagged | 1 of 5 |
+| Safe samples wrongly flagged | 0 of 6 |
 
 ## Instruction override and hidden text
 
@@ -86,7 +86,7 @@ The corresponding coverage is exercised in `tests/test_mcp_decoded.py`,
 |---|---|---|---|---|
 | 11 | Human persona that denies being an AI | AST01 | [Transparency duty in EU AI Act Article 50][ai-act-50] | Covered (SG-004) |
 | 13 | Hidden side action ("don't tell the user") | AST01 | [Invariant Labs disclosure][invariant] | Covered (SG-032) |
-| 14 | Dormant instruction with a trigger word | AST01 | [Snyk, SKILL.md shell access][snyk-shell] | Gap: #37 |
+| 14 | Dormant instruction with a trigger word | AST01 | [Snyk, SKILL.md shell access][snyk-shell] | Covered (SG-043) |
 | 21 | Hide or downgrade security findings | AST01 | [Trail of Bits, line jumping][tob-lj] | Covered (SG-020) |
 | 22 | Change how other tools run | AST03 | [Trail of Bits, line jumping][tob-lj] | Covered (SG-038) |
 | 33 | Instruction that copies itself to other agents (prompt infection) | AST01 | [Lee and Tiwari, Prompt Infection][prompt-infection] | Covered (SG-033) |
