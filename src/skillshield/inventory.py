@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import sys
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,7 @@ from skillshield.installed import scan_installed
 from skillshield.lock import (
     SKILL_FILE,
     LockError,
+    _lock_identity,
     digest_files,
     hash_file,
     hash_skill_files,
@@ -98,9 +100,12 @@ class InventoryItem:
     highest_risk: str
     rule_ids: tuple[str, ...]
     findings: tuple[InventoryFinding, ...] = field(default_factory=tuple)
+    scan_complete: bool = True
+    scan_warnings: tuple[str, ...] = field(default_factory=tuple)
+    unscanned_members: tuple[str, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "agent": self.agent,
             "findings": [f.to_dict() for f in self.findings],
             "highest_risk": self.highest_risk,
@@ -108,10 +113,16 @@ class InventoryItem:
             "name": self.name,
             "path": self.path,
             "rule_ids": list(self.rule_ids),
+            "scan_complete": self.scan_complete,
             "sha256": self.sha256,
             "source_url": self.source_url,
             "version": self.version,
         }
+        if self.scan_warnings:
+            out["scan_warnings"] = list(self.scan_warnings)
+        if self.unscanned_members:
+            out["unscanned_members"] = list(self.unscanned_members)
+        return out
 
 
 def _display_path(path: Path, home: Path, cwd: Path) -> str:
@@ -143,6 +154,7 @@ def _sanitize_url(value: object) -> str | None:
         return None
     try:
         parts = urlsplit(raw)
+        port = parts.port
     except ValueError:
         return None
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
@@ -150,7 +162,7 @@ def _sanitize_url(value: object) -> str | None:
     hostname = parts.hostname
     if ":" in hostname:
         hostname = f"[{hostname}]"
-    netloc = f"{hostname}:{parts.port}" if parts.port is not None else hostname
+    netloc = f"{hostname}:{port}" if port is not None else hostname
     return urlunsplit((parts.scheme.lower(), netloc, parts.path, "", ""))
 
 
@@ -244,7 +256,8 @@ def _hash_skill_target(target: Path) -> str | None:
     try:
         info = target.stat()
         if stat.S_ISDIR(info.st_mode):
-            return digest_files(hash_skill_files(target))
+            exclude = _lock_identity(target / "skillshield.lock")
+            return digest_files(hash_skill_files(target, exclude=exclude))
         if stat.S_ISREG(info.st_mode):
             return hash_file(target).removeprefix("sha256:")
     except (OSError, LockError):
@@ -272,6 +285,9 @@ def _collect_installed_items(
         risk = highest_level(results)
         if any(r.risk_level == "ERROR" for r in results) and risk == "SAFE":
             risk = "ERROR"
+        scan_complete = all(r.scan_complete for r in results)
+        scan_warnings = tuple(dict.fromkeys(r.scan_warning for r in results if r.scan_warning))
+        unscanned_members = tuple(dict.fromkeys(m for r in results for m in r.unscanned_members))
 
         if loc.is_instructions:
             kind = "instruction"
@@ -304,6 +320,9 @@ def _collect_installed_items(
                 highest_risk=risk,
                 rule_ids=rule_ids,
                 findings=deduped,
+                scan_complete=scan_complete,
+                scan_warnings=scan_warnings,
+                unscanned_members=unscanned_members,
             )
         )
     return items
@@ -365,13 +384,18 @@ def _parse_codex_mcp_toml(text: str) -> dict[str, dict[str, Any]]:
         return {}
     except ImportError:
         pass
-    except Exception:
+    except Exception as exc:
+        print(f"warning: failed to parse Codex MCP config: {exc}", file=sys.stderr)
         return {}
 
     # Python 3.10 fallback: parse simple [mcp_servers.<name>] tables only.
     servers: dict[str, dict[str, Any]] = {}
     current: dict[str, Any] | None = None
-    for line in text.splitlines():
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        idx += 1
         header = _TOML_MCP_HEADER_RE.match(line)
         if header:
             name = header.group(1) or header.group(2) or header.group(3)
@@ -384,7 +408,19 @@ def _parse_codex_mcp_toml(text: str) -> dict[str, dict[str, Any]]:
             continue
         kv = _TOML_KV_RE.match(line)
         if kv:
-            current[kv.group(1)] = _parse_toml_simple_value(kv.group(2))
+            raw_val = kv.group(2)
+            stripped = _strip_toml_comment(raw_val)
+            if stripped.startswith("[") and not stripped.endswith("]"):
+                buf = [stripped]
+                while idx < len(lines):
+                    nxt = _strip_toml_comment(lines[idx])
+                    idx += 1
+                    if nxt:
+                        buf.append(nxt)
+                    if nxt.endswith("]"):
+                        break
+                raw_val = " ".join(buf)
+            current[kv.group(1)] = _parse_toml_simple_value(raw_val)
     return servers
 
 
@@ -435,7 +471,9 @@ def _safe_mcp_scan_text(name: str, cfg: dict[str, Any]) -> str:
 
 
 def _hash_mcp_config(cfg: dict[str, Any]) -> str:
-    canonical = json.dumps(cfg, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    canonical = json.dumps(
+        cfg, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -478,7 +516,11 @@ def _collect_mcp_items(
                 servers = _parse_codex_mcp_toml(
                     cfg_path.read_text(encoding="utf-8", errors="replace")
                 )
-        except (OSError, ValueError, RecursionError):
+        except (OSError, ValueError, RecursionError) as exc:
+            print(
+                f"warning: failed to read MCP config {_display_path(cfg_path, home, cwd)}: {exc}",
+                file=sys.stderr,
+            )
             continue
 
         display = _display_path(cfg_path, home, cwd)
@@ -499,6 +541,9 @@ def _collect_mcp_items(
                     highest_risk=result.risk_level,
                     rule_ids=tuple(f.id for f in deduped),
                     findings=deduped,
+                    scan_complete=result.scan_complete,
+                    scan_warnings=(result.scan_warning,) if result.scan_warning else (),
+                    unscanned_members=tuple(result.unscanned_members),
                 )
             )
     return items
@@ -570,6 +615,12 @@ def inventory_to_cyclonedx(items: list[InventoryItem]) -> dict[str, Any]:
         ]
         for rule_id in item.rule_ids:
             properties.append({"name": "skillshield:rule", "value": rule_id})
+        if not item.scan_complete:
+            properties.append({"name": "skillshield:scan_complete", "value": "false"})
+        for warning in item.scan_warnings:
+            properties.append({"name": "skillshield:scan_warning", "value": warning})
+        for member in item.unscanned_members:
+            properties.append({"name": "skillshield:unscanned_member", "value": member})
 
         component: dict[str, Any] = {
             "bom-ref": ref,

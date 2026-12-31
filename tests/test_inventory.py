@@ -284,6 +284,129 @@ class TestInventoryMcpAndInstructions:
         assert parsed["quoted-srv"]["url"] == "https://mcp.example.com"
         assert "other" not in parsed
 
+    def test_invalid_port_in_url_is_ignored_not_raised(self, isolated_env):
+        home, project = isolated_env
+        (project / ".mcp.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "badport": {
+                            "command": "npx",
+                            "args": ["-y", "example-mcp"],
+                            "url": "https://example.com:bad/mcp",
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        items = collect_inventory(home=home, cwd=project)
+        assert len(items) == 1
+        assert items[0].source_url is None
+
+    def test_in_skill_lock_file_excluded_from_digest(self, isolated_env):
+        home, project = isolated_env
+        skill_dir = _write_skill(
+            home / ".claude" / "skills",
+            "locked",
+            CLEAN_SKILL,
+            extra={"skillshield.lock": '{"lock_version": 1}\n'},
+        )
+        from skillshield.lock import _lock_identity
+
+        expected = digest_files(
+            hash_skill_files(skill_dir, exclude=_lock_identity(skill_dir / "skillshield.lock"))
+        )
+        items = collect_inventory(home=home, cwd=project)
+        assert items[0].sha256 == expected
+
+    def test_toml_date_serializes_without_error(self, isolated_env):
+        home, project = isolated_env
+        codex_dir = home / ".codex"
+        codex_dir.mkdir(parents=True)
+        (codex_dir / "config.toml").write_text(
+            '[mcp_servers.dated]\ncommand = "echo"\nstart_date = 2026-01-01\n',
+            encoding="utf-8",
+        )
+        items = collect_inventory(home=home, cwd=project)
+        assert len(items) == 1
+        assert items[0].name == "dated"
+        assert len(items[0].sha256 or "") == 64
+
+    def test_toml_fallback_multiline_array(self, monkeypatch):
+        import builtins
+
+        real_import = builtins.__import__
+
+        def block_tomllib(name, *args, **kwargs):
+            if name == "tomllib":
+                raise ImportError("forced fallback")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", block_tomllib)
+        sample = """
+        [mcp_servers.demo]
+        command = "npx"
+        args = [
+          "-y",
+          "example-mcp"
+        ]
+        """
+        parsed = _parse_codex_mcp_toml(sample)
+        assert parsed["demo"]["args"] == ["-y", "example-mcp"]
+
+    def test_malformed_mcp_json_emits_stderr_warning(self, isolated_env, capsys):
+        home, project = isolated_env
+        (project / ".mcp.json").write_text("{broken", encoding="utf-8")
+        items = collect_inventory(home=home, cwd=project)
+        assert items == []
+        err = capsys.readouterr().err
+        assert "failed to read MCP config" in err
+        assert ".mcp.json" in err
+
+    def test_incomplete_scan_preserved_in_json_and_cyclonedx(self, isolated_env, monkeypatch):
+        from types import SimpleNamespace
+
+        from skillshield import inventory as inv_mod
+        from skillshield.models import SkillScanResult
+
+        home, project = isolated_env
+        skill_dir = _write_skill(home / ".claude" / "skills", "partial", CLEAN_SKILL)
+        res = SkillScanResult(
+            skill_name="partial",
+            findings=[],
+            risk_score=0.0,
+            risk_level="SAFE",
+            file_path=str(skill_dir / "SKILL.md"),
+            scan_complete=False,
+            scan_warning="archive member limit exceeded",
+            unscanned_members=["extra.bin"],
+        )
+        fake_scan = SimpleNamespace(
+            locations=[SimpleNamespace(agent="Claude Code", is_instructions=False)],
+            entries=[
+                SimpleNamespace(
+                    loc_idx=0,
+                    skill_key=(0, str(home / ".claude" / "skills"), "partial"),
+                    result=res,
+                )
+            ],
+        )
+        monkeypatch.setattr(inv_mod, "scan_installed", lambda **_: fake_scan)
+        items = collect_inventory(home=home, cwd=project)
+        assert items[0].scan_complete is False
+        assert items[0].scan_warnings == ("archive member limit exceeded",)
+        assert items[0].unscanned_members == ("extra.bin",)
+        json_item = json.loads(render_inventory(items, "json"))["items"][0]
+        assert json_item["scan_complete"] is False
+        assert json_item["scan_warnings"] == ["archive member limit exceeded"]
+        assert json_item["unscanned_members"] == ["extra.bin"]
+        cdx = inventory_to_cyclonedx(items)
+        props = {(p["name"], p["value"]) for p in cdx["components"][0]["properties"]}
+        assert ("skillshield:scan_complete", "false") in props
+        assert ("skillshield:scan_warning", "archive member limit exceeded") in props
+        assert ("skillshield:unscanned_member", "extra.bin") in props
+
 
 class TestInventoryCycloneDx:
     def test_cyclonedx_validates_offline_against_1_6_schema(self, isolated_env):
