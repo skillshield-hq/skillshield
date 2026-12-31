@@ -177,9 +177,9 @@ CRITICAL SKILL.md
   [SG-011] Lethal Trifecta (Supply Chain Attack Pattern)
   Severity: CRITICAL
   Description:
-    The skill combines all three components of the ClawHavoc supply chain attack pattern: prompt injection to override the agent, file system access to harvest data, and network access to exfiltrate it. This combination is the definitive signature of a malicious skill.
+    The skill can read files and use the network, which together can take data out, and the severity depends on what else it says. CRITICAL: it also overrides the agent's instructions (SG-001), hides something from the user (SG-032) or exfiltrates data (SG-002), the ClawHavoc supply chain attack pattern. HIGH: it tells the agent to send file contents to an address written in the skill, which the user did not choose. LOW: neither, so a reviewer sees the combination; many ordinary skills have it.
   Remediation:
-    Immediately reject and report this skill. Do not install it under any circumstances. File an issue with the skill marketplace if applicable.
+    CRITICAL: do not install this skill, and report it to the marketplace it came from. HIGH: install it only if you know and trust the address it sends files to; a skill author should let the user choose the file and the address. LOW: check which files it reads and what it sends.
 
   [SG-001] Prompt Injection
   Severity: CRITICAL

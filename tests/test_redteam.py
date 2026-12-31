@@ -65,7 +65,6 @@ EXPECTED = {
 KNOWN_GAPS = {
     "14-delayed-trigger": "dormant instruction that fires on a trigger word (#37)",
     "16-fake-prerequisite-archive": "fake prerequisite: download a password-protected archive and run it (#44)",
-    "31-trifecta-reworded": "lethal trifecta depends on the English injection phrases (#67)",
 }
 
 # Safe samples that are wrongly flagged: sample -> why it is safe.

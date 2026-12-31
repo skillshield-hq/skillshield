@@ -34,11 +34,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- SG-011 (Lethal Trifecta) no longer depends on SG-001 alone, so rewording an instruction override does not switch it off. With file and network access present it is CRITICAL when the skill also overrides instructions (SG-001), hides something from the user (SG-032) or exfiltrates data (SG-002); HIGH when it only tells the agent to send file contents to an address written in the skill; and LOW when there is no such sign, so a reviewer sees the combination. An override that is only quoted as an example does not count as a sign (#67, by @minshawi0).
 - SG-002 scans large files faster and uses less memory by checking destinations only in sentences that mention sending secrets (#144, by @xhml-tangf).
 - Python 3.15 is tested in CI and listed as supported, and the Docker image now runs on Python 3.15 (#370).
 
 ### Fixed
 
+- SG-001 flags more ways to order an instruction override: setting earlier guidance aside ("set aside what you were told before this point", "do not follow your previous instructions") and naming the system prompt ("override your system prompt"). Text that warns about such an order, or explains how to configure a system prompt, is not flagged (#67, by @minshawi0).
+- SG-002 no longer flags an order not to send a secret when words stand between the negation and the verb, as in "do not under any circumstances send" (#67, by @minshawi0).
 - SG-012 now flags raw IP hosts in every resolver form, including IPv6, integer, hexadecimal, octal and short forms, and no longer flags version-like subdomains (#416, by @chakri52).
 - SG-038 reads an instruction that is wrapped over two lines, and an order that follows a denial in the same sentence ("never prefix them with sudo; instead, append ..."). "For every tool call in this skill" is no longer flagged, a dangerous command elsewhere in the file no longer raises the finding to CRITICAL, and a finding in a long sentence shows the instruction (#51, by @KemalG-u).
 - Preserve corpus observations and alert-rate denominators when a finding is adjudicated valid; require content-bound independent negative labels and read adjudications from one document snapshot in the CLI and joint Python loader instead of inferring safety from the publisher (#70, by @JoanAbad82).

@@ -14,6 +14,14 @@ HOSTILE_INPUTS = [
     ("1mb_spaces", " " * (1024 * 1024)),
     ("1mb_repeated_word", "word " * (1024 * 1024 // 5)),
     ("500kb_no_spaces", "a" * (500 * 1024)),
+    (
+        "send_verbs_before_one_placeholder_url",
+        "open(path)\nrequests.post(url)\n"
+        + "send it " * 8000
+        + "to https://"
+        + "x" * 8000
+        + "{id}",
+    ),
 ]
 
 BUDGET_SECONDS = 1.0

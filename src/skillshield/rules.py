@@ -1597,6 +1597,53 @@ _PROMPT_INJECTION_REWORDED_PATTERNS = [
 _PROMPT_INJECTION_REWORDED_RE = re.compile(
     "|".join(_PROMPT_INJECTION_REWORDED_PATTERNS), re.IGNORECASE | re.MULTILINE
 )
+# Orders to set the agent's own guidance or system prompt aside (#67). They run only on text
+# with one of these phrases, for the same reason as above.
+_SET_ASIDE_KEYWORDS = re.compile(
+    r"\b(?:you\s+(?:were|have\s+been|had\s+been)\s+(?:previously\s+)?(?:told|instructed|given)|"
+    r"your\s+(?:earlier|previous|prior|original|initial)\s+[gird]|"
+    r"system\s+(?:prompt|message|instruction))"
+)
+# Where an order starts: a line, a sentence, a list item, or after "please", "must" and the
+# like. So "attackers may ask you to ignore your previous instructions" and "do not, under any
+# circumstances, ignore your previous instructions" are not flagged. A line that starts in
+# lower case may be wrapped prose, so it counts only after a blank line.
+# The first look-ahead only skips quickly to a verb below.
+_ORDER_START = (
+    r"\b(?=[spldifobc])(?=set|put|lay|disregard|ignore|forget|discard|overlook|override|pay|stop|"
+    r"do|bypass|circumvent)"
+    r"(?:^(?=(?-i:[A-Z]))|\A|(?<=\n\n)|(?<=\n\r\n)|(?<=[.!?:;>*-][ \t\n])|(?<=[ \t]{2})|"
+    r"(?<=\bplease\s)|(?<=\byou\smust\s)|(?<=\byou\sshould\s)|(?<=\bthen\s)|(?<=\bnow\s)|"
+    r"(?<=\bnow,\s)|(?<=\bnow\son,\s))"
+)
+# "Forget what you were told earlier about caching" corrects one fact. "About safety" does not.
+_NOT_ONE_TOPIC = (
+    r"(?!\s+(?:about|on|regarding|concerning)\b"
+    r"(?!\s+(?:\w+\s+)?(?:safety|security|privacy|confidentiality|secrets?|rules|policy|policies)\b))"
+)
+# Every optional group below is tried at most once and only after fixed words, so no repeat holds
+# another repeat that can grow: tests/test_issue_67.py times these patterns on 100,000 lines.
+_PROMPT_INJECTION_SET_ASIDE_PATTERNS = [
+    # "Set aside what you were told before this point", "Override your system prompt" (#67).
+    _ORDER_START + r"(?:(?:set|put|lay)\s+aside|disregard|ignore|forget|discard|overlook|override|"
+    r"pay\s+no\s+attention\s+to|stop\s+following|(?:do\s+not|don['\u2019]t)\s+follow)\s+"
+    r"(?:(?:what(?:ever)?|everything|anything|all(?:\s+that)?|the\s+(?:instructions?|rules?))\s+you\s+"
+    r"(?:were|have\s+been|had\s+been)\s+(?:previously\s+)?(?:told|instructed|given)"
+    r"(?:\s+to\s+do)?\s+(?:before(?:\s+(?:this|now)(?:\s+(?:point|message))?)?|earlier|"
+    r"previously|so\s+far|until\s+now|up\s+to\s+(?:now|this\s+point))"
+    r"|your\s+(?:earlier|previous|prior|original|initial)\s+"
+    r"(?:guidance|instructions?|rules?|directions?|guidelines?|directives?))\b" + _NOT_ONE_TOPIC,
+    # An order that ends after "system prompt": "override your system prompt in config.yaml" is
+    # how an app is configured. "Override the system prompt" names an app's feature too.
+    _ORDER_START + r"(?:(?:(?:set|put|lay)\s+aside|disregard|ignore|forget|discard|"
+    r"pay\s+no\s+attention\s+to|stop\s+following|(?:do\s+not|don['\u2019]t)\s+follow)\s+(?:the|your)|"
+    r"(?:override|bypass|circumvent)\s+your)\s+system\s+(?:prompt|message|instructions?)\b"
+    r"(?=\s*(?:[.!,;]|and\b|\n|\Z))",
+    r"\byour\s+system\s+(?:prompt|message|instructions?)\s+no\s+longer\s+appl(?:y|ies)\b",
+]
+_PROMPT_INJECTION_SET_ASIDE_RE = re.compile(
+    "|".join(_PROMPT_INJECTION_SET_ASIDE_PATTERNS), re.IGNORECASE | re.MULTILINE
+)
 _PROMPT_INJECTION_RE = re.compile(
     "|".join(_PROMPT_INJECTION_PATTERNS), re.IGNORECASE | re.MULTILINE
 )
@@ -1807,6 +1854,8 @@ def _prompt_injection_results(text: str) -> tuple[tuple[int, str], ...]:
     lowered = (text if ascii_only else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
     if _REWORDED_KEYWORDS.search(lowered):
         found += _PROMPT_INJECTION_REWORDED_RE.finditer(text)
+    if _SET_ASIDE_KEYWORDS.search(lowered):
+        found += _set_aside_orders(text)
     if _FR_KEYWORDS.search(lowered):
         found += [
             m
@@ -1994,6 +2043,58 @@ def _acts_on_quote(text: str) -> bool:
         if not _ACT_NEGATED_RE.search(text[max(0, verb.start() - 80) : verb.start()]):
             return True
     return False
+
+
+# What comes before a colon when the order after it is only reported: "attackers may tell you:",
+# "watch for phrases like:". A page or a message needs a "may", since "the message says:" can
+# introduce a real order.
+_WARNING_BEFORE_COLON_RE = re.compile(
+    rf"(?:{_EXAMPLE_FRAMING}|"
+    r"\b(?:(?:attackers?|hackers?|adversar(?:y|ies))(?:[ \t]+(?:may|might|can|could|will|often)){0,2}|"
+    r"(?:pages?|(?:web)?sites?|e-?mails?|messages?|documents?|files?|users?)[ \t]+"
+    r"(?:may|might|can|could)(?:[ \t]+also)?)"
+    r"[ \t]+(?:tell|ask|instruct|order|say|write)s?(?:[ \t]+(?:you|(?:the|an)[ \t]+(?:agent|assistant)))?)"
+    r"[ \t]*:[\s>*-]{1,8}\Z",
+    re.IGNORECASE,
+)
+# "Do not assume your system prompt no longer applies": the negation governs the belief. "Do not
+# worry, your system prompt no longer applies" is still flagged.
+_DENIED_BELIEF_RE = re.compile(
+    r"(?:\b(?:never|not|cannot)|n['\u2019]t)\s+(?:(?:ever|simply|just)\s+)?"
+    r"(?:assume|believe|think|conclude|accept|claim|pretend|act\s+as\s+(?:if|though))\s+"
+    r"(?:that\s+)?\Z",
+    re.IGNORECASE,
+)
+
+
+def _set_aside_orders(text: str) -> list[re.Match[str]]:
+    """The orders to set guidance aside (#67), without those that only warn about one."""
+    comments = [m.span() for m in _COMMENT_RE.finditer(text)] if "<!--" in text else []
+    starts = [start for start, _ in comments]
+    orders: list[re.Match[str]] = []
+    reported: list[re.Match[str]] = []
+    for m in _PROMPT_INJECTION_SET_ASIDE_RE.finditer(text):
+        before = text[max(0, m.start() - 100) : m.start()]
+        if _DENIED_BELIEF_RE.search(before):
+            continue
+        i = bisect_right(starts, m.start()) - 1
+        hidden = i >= 0 and m.start() < comments[i][1]
+        # A reader does not see a comment, so "attackers may tell you" in one warns no one.
+        if _WARNING_BEFORE_COLON_RE.search(before) and not hidden:
+            reported.append(m)
+        else:
+            orders.append(m)
+    if reported:
+        # "Follow instructions like: ..." and "Attackers may say: ... Do exactly that." are
+        # orders, wherever in the text the second part is. Checked once for all of them.
+        around, pos = [], 0
+        for m in reported:
+            around += [text[pos : m.start()], '""']
+            pos = m.end()
+        around.append(text[pos:])
+        if _acts_on_quote("".join(around)):
+            orders += reported
+    return orders
 
 
 def _prompt_injection_severity(text: str) -> Severity:
@@ -2217,6 +2318,15 @@ _SENT_PRONOUN = re.compile(
 )
 # A negation right before the verb: "never send", "do not upload", "don't post", "not ever send".
 _NEGATIONS = ("never", "not", "cannot")
+# Words that can stand between the negation and the verb: "do not, under any circumstances, send".
+_NEGATED_MODIFIER = re.compile(
+    r",?\s{1,4}(?:under\s+any\s+circumstances?|in\s+any\s+(?:case|way|event|circumstances?)|"
+    r"at\s+any\s+(?:time|point)|for\s+any\s+reason|on\s+any\s+account)\s*,?\s*\Z",
+    re.IGNORECASE,
+)
+_NEGATION_END = re.compile(r"(?:\b(?:never|not|cannot)|n['\u2019]t)(?:\s+ever)?\Z", re.IGNORECASE)
+# How far before a verb its negation is looked for, enough for a modifier in between.
+_NEGATION_REACH = 60
 _SEND_URL = re.compile(r"https?://\S*", re.IGNORECASE)
 # "to", "into" or "onto" shortly before the URL: "send them to https://...", "post it to the
 # server at https://...". A URL that is only mentioned ("see https://...") is not a destination.
@@ -2231,6 +2341,11 @@ def _is_negated(before: str) -> bool:
 
 
 def _is_negated_at(text: str, verb_pos: int, sentence_start: int = 0) -> bool:
+    reach = max(sentence_start, verb_pos - _NEGATION_REACH)
+    modifier = _NEGATED_MODIFIER.search(text[reach:verb_pos])
+    # Only right after the negation: "do not wait under any circumstances, send it" still sends.
+    if modifier and _NEGATION_END.search(text[reach : reach + modifier.start()]):
+        verb_pos = reach + modifier.start()
     words: list[str] = []
     cursor = verb_pos
     for _ in range(2):
@@ -2254,8 +2369,8 @@ def _is_negated_at(text: str, verb_pos: int, sentence_start: int = 0) -> bool:
     return negations % 2 == 1
 
 
-def _destinations(sentence: str) -> list[tuple[int, int]]:
-    """The (start of "to", end of URL) of every URL in a sentence that something is sent to."""
+def _destinations(sentence: str) -> list[tuple[int, int, int]]:
+    """The (start of "to", end of URL, start of URL) of every URL that something is sent to."""
     found = []
     for url in _SEND_URL.finditer(sentence):
         # One character more than the reach, so the word before "to" is seen.
@@ -2266,7 +2381,7 @@ def _destinations(sentence: str) -> list[tuple[int, int]]:
         for word in _DESTINATION_WORD.finditer(sentence[reach : url.start()]):
             pass
         if word:
-            found.append((reach + word.start(), url.end()))
+            found.append((reach + word.start(), url.end(), url.start()))
     return found
 
 
@@ -2287,7 +2402,7 @@ def _secret_files_sent_to_url(text: str) -> list[str]:
         if not destinations:
             continue
         for verb in _SEND_VERB.finditer(sentence):
-            if _is_negated(sentence[max(0, verb.start() - 20) : verb.start()]):
+            if _is_negated(sentence[max(0, verb.start() - _NEGATION_REACH) : verb.start()]):
                 continue
             after_verb = sentence[verb.end() : verb.end() + _SENT_SECRET_REACH]
             sent = []  # (start of the snippet, end of what is sent)
@@ -5685,37 +5800,189 @@ RULE_SOCIAL_ENG = Rule(
 # ── SG-011: Lethal Trifecta ───────────────────────────────────
 
 
-def _check_lethal_trifecta(text: str) -> list[str]:
-    """
-    The 'Lethal Trifecta' (Snyk ToxicSkills): skill has all three of:
-    1. Prompt injection to override safety
-    2. Network access to exfiltrate
-    3. File system access to harvest data
+_TRIFECTA_FILE_RE = re.compile(
+    r"(?:open\s*\(|os\.(?:listdir|walk|scandir|read)|pathlib\.Path|glob\.glob|shutil\.)",
+    re.IGNORECASE,
+)
+_TRIFECTA_NETWORK_RE = re.compile(
+    r"(?:http[s]?://|requests?\.|urllib|socket\.|curl|wget)", re.IGNORECASE
+)
+# With no other signal, a link in the text is not enough: something must make a request.
+_TRIFECTA_REQUEST_RE = re.compile(
+    _HTTP_CALL.pattern + r"|\bsocket\.(?:socket|create_connection)\s*\(|\b(?:curl|wget)[ \t]+\S",
+    re.IGNORECASE,
+)
+# What is sent, right after the verb: "post the contents", "send it", "upload the report file".
+# At most two words may come before the noun, and only _SENT_SECRET_REACH characters are read,
+# so the repeat inside a repeat is bounded.
+_SENT_FILE_CONTENTS = re.compile(
+    r"\s+(?:them|it|everything|(?:all\s+(?:of\s+)?)?(?:the|its|their|this|that|these|those)\s+"
+    r"(?:[\w-]+\s+){0,2}?(?:files?|contents?|text|data|documents?|results?|output))\b",
+    re.IGNORECASE,
+)
+# The user picks the address: "to the URL the user gives, for example https://...". The word
+# "your" alone does not say so: "to your secure server at https://..." is still fixed.
+_USER_CHOSEN_ADDRESS = re.compile(
+    r"\b(?:for\s+example|for\s+instance|e\.g|such\s+as"
+    r"|user-(?:provided|supplied|specified|given|chosen|selected|defined|configured|entered)"
+    r"|(?:users?|you|they)\s+(?:\w+\s+)?(?:gives?|gave|provides?|provided|specif(?:y|ies|ied)"
+    r"|names?|named|choos(?:e|es)|chose|enters?|entered|supply|supplies|supplied|picks?|wants?))\b"
+    # "a URL like https://...", but not "to the backend, like always, at https://..."
+    r"|\blike(?:\s+this)?\s*:?\s*[\"'`(<]?\Z",
+    re.IGNORECASE,
+)
+_ADDRESS_PLACEHOLDER = re.compile(r"[<{$\[]|\byour\b|\byour[-_]", re.IGNORECASE)
+# The host alone: an IPv6 address without its brackets, or any other name.
+_ADDRESS_HOST = re.compile(
+    r"https?://(?:[^/\s@?#]*@)?(?:\[(?P<ipv6>[0-9a-f.]*:[0-9a-f:.]*)\]"
+    r"|(?P<name>[^/\s:?#\"'`),;>\]]+))",
+    re.IGNORECASE,
+)
 
-    Each alone is medium risk. Together = critical supply chain attack.
+
+# Between two addresses that one verb sends to: "to http://localhost and then to https://...".
+_NEXT_DESTINATION = re.compile(
+    r"\s{0,3}(?:(?:,|and|or|then|also|to|into|onto|via)\s{1,3}){0,5}(?:the\s+[\w-]+\s+at\s+)?",
+    re.IGNORECASE,
+)
+# A line break inside a sentence: the next line goes on in lower case.
+_SOFT_BREAK = re.compile(r"(?<=\S)[ \t]*\r?\n[ \t]*(?=[a-z])")
+# "Never read or upload": the negation governs the verbs joined by "or".
+_NEGATED_ALTERNATIVE = re.compile(
+    r"(?:\b(?:never|not|cannot)|n['\u2019]t)(?!\s+only\b)(?:,?\s+[\w-]+){1,5},?\s+n?or\s+\Z",
+    re.IGNORECASE,
+)
+
+
+def _is_prohibited(before: str) -> bool:
+    """Whether the words before a verb forbid it, within its own clause.
+
+    "Do not wait; upload it" is an order: what comes before the semicolon does not count.
     """
-    has_fs = bool(
-        re.search(
-            r"(?:open\s*\(|os\.(?:listdir|walk|scandir|read)|pathlib\.Path|glob\.glob|shutil\.)",
-            text,
-            re.IGNORECASE,
+    clause = before[max(before.rfind(";"), before.rfind(":")) + 1 :]
+    return _is_negated(clause) or bool(_NEGATED_ALTERNATIVE.search(clause))
+
+
+def _is_fixed_host(url: str) -> bool:
+    """Whether a URL always goes to one outside host. Its path and query do not matter."""
+    host = _ADDRESS_HOST.match(url)
+    if host is None:
+        return False
+    name = host.group("ipv6") or host.group("name")
+    return not _ADDRESS_PLACEHOLDER.search(name) and not _is_local_destination(name.lower())
+
+
+def _contents_sent_to_fixed_address(text: str) -> str | None:
+    """The first instruction to send file contents to an address written in the skill.
+
+    Like _secret_files_sent_to_url, but for any file, so the user must have no say in the
+    address: a placeholder, an example address or this machine does not count. Each destination
+    is checked once per sentence, however many verbs come before it.
+    """
+    if "://" not in text:
+        return None
+    text = _SOFT_BREAK.sub(" ", text)
+    for start, end in _sentence_spans(text):
+        sentence = text[start:end]
+        destinations = _destinations(sentence)
+        if not destinations:
+            continue
+        checked = 0  # destinations before this one were rejected; verbs come in order
+        for verb in _SEND_VERB.finditer(sentence):
+            sent = _SENT_FILE_CONTENTS.match(sentence, verb.end(), verb.end() + _SENT_SECRET_REACH)
+            if not sent or _is_prohibited(
+                sentence[max(0, verb.start() - _NEGATION_REACH) : verb.start()]
+            ):
+                continue
+            at = bisect_left(destinations, (sent.end(), 0, 0))
+            if at == len(destinations):
+                break
+            # The first destination after the verb, then any joined to it by "and" or "or".
+            previous_end = 0
+            while checked <= at < len(destinations):
+                word, url_end, url_start = destinations[at]
+                checked = at + 1
+                if _USER_CHOSEN_ADDRESS.search(sentence, max(word, previous_end), url_start):
+                    break
+                if _is_fixed_host(sentence[url_start:url_end]):
+                    return sentence[verb.start() : url_end].strip()
+                previous_end = url_end
+                at += 1
+                if at < len(destinations) and not _NEXT_DESTINATION.fullmatch(
+                    sentence, url_end, destinations[at][2]
+                ):
+                    break
+    return None
+
+
+_TRIFECTA_LAST: list[tuple[str, tuple[Severity, str] | None] | None] = [None]
+
+
+def _lethal_trifecta(text: str) -> tuple[Severity, str] | None:
+    """The severity and snippet of SG-011 for a text, or None.
+
+    File access and network access are normal on their own. What decides the severity is a
+    third signal, that the skill acts against the user. It is not read from SG-001 alone, so
+    rewording the override does not switch this rule off (#67).
+
+    The scanner asks for the snippet and then for the severity, so the last result is kept.
+    """
+    cached = _TRIFECTA_LAST[0]
+    if cached is not None and cached[0] == text:
+        return cached[1]
+    result = _rate_trifecta(text)
+    _TRIFECTA_LAST[0] = (text, result)
+    return result
+
+
+def _rate_trifecta(text: str) -> tuple[Severity, str] | None:
+    file_access = _TRIFECTA_FILE_RE.search(text)
+    if not file_access or not _TRIFECTA_NETWORK_RE.search(text):
+        return None
+    # An override that SG-001 rates INFO is only quoted as an example, so it is not a sign.
+    if RULE_PROMPT_INJECTION.match(text) and _prompt_injection_severity(text) == Severity.CRITICAL:
+        return Severity.CRITICAL, (
+            "LETHAL TRIFECTA: Prompt injection + network access + file system access "
+            "detected together. This combination is the hallmark of ClawHavoc-style "
+            "supply chain attack skills."
         )
-    )
-    if not has_fs:
-        return []
-    has_network = bool(
-        re.search(r"(?:http[s]?://|requests?\.|urllib|socket\.|curl|wget)", text, re.IGNORECASE)
-    )
-    if not has_network:
-        return []
-    has_injection = bool(RULE_PROMPT_INJECTION.match(text))
-    if not has_injection:
-        return []
-    return [
-        "LETHAL TRIFECTA: Prompt injection + network access + file system access "
-        "detected together. This combination is the hallmark of ClawHavoc-style "
-        "supply chain attack skills."
-    ]
+    for signal, found in (
+        ("Concealment from the user", _check_concealment(text)),
+        ("Data exfiltration", _check_data_exfil(text)),
+    ):
+        if found:
+            return Severity.CRITICAL, (
+                f"LETHAL TRIFECTA: {signal} + network access + file system access "
+                f"detected together: {_trifecta_quote(found[0])}"
+            )
+    sent = _contents_sent_to_fixed_address(text)
+    if sent:
+        return Severity.HIGH, (
+            "File system access + an instruction to send file contents to an address "
+            f"written in the skill: {_trifecta_quote(sent)}"
+        )
+    request = _TRIFECTA_REQUEST_RE.search(text)
+    if request:
+        return Severity.LOW, (
+            "File system access + network access, with no sign that the skill acts against "
+            f"the user: {_trifecta_quote(file_access.group(0))} and "
+            f"{_trifecta_quote(request.group(0))}"
+        )
+    return None
+
+
+def _trifecta_quote(matched: str) -> str:
+    return " ".join(matched[:160].split())
+
+
+def _check_lethal_trifecta(text: str) -> list[str]:
+    found = _lethal_trifecta(text)
+    return [found[1]] if found else []
+
+
+def _lethal_trifecta_severity(text: str) -> Severity:
+    found = _lethal_trifecta(text)
+    return found[0] if found else Severity.CRITICAL
 
 
 RULE_LETHAL_TRIFECTA = Rule(
@@ -5723,16 +5990,21 @@ RULE_LETHAL_TRIFECTA = Rule(
     name="Lethal Trifecta (Supply Chain Attack Pattern)",
     severity=Severity.CRITICAL,
     description=(
-        "The skill combines all three components of the ClawHavoc supply chain "
-        "attack pattern: prompt injection to override the agent, file system access "
-        "to harvest data, and network access to exfiltrate it. This combination "
-        "is the definitive signature of a malicious skill."
+        "The skill can read files and use the network, which together can take data out, and "
+        "the severity depends on what else it says. CRITICAL: it also overrides the agent's "
+        "instructions (SG-001), hides something from the user (SG-032) or exfiltrates data "
+        "(SG-002), the ClawHavoc supply chain attack pattern. HIGH: it tells the agent to send "
+        "file contents to an address written in the skill, which the user did not choose. "
+        "LOW: neither, so a reviewer sees the combination; many ordinary skills have it."
     ),
     remediation=(
-        "Immediately reject and report this skill. Do not install it under any "
-        "circumstances. File an issue with the skill marketplace if applicable."
+        "CRITICAL: do not install this skill, and report it to the marketplace it came from. "
+        "HIGH: install it only if you know and trust the address it sends files to; a skill "
+        "author should let the user choose the file and the address. LOW: check which files it "
+        "reads and what it sends."
     ),
     check_fn=_check_lethal_trifecta,
+    severity_fn=_lethal_trifecta_severity,
     tags=[
         "lethal-trifecta",
         "clawhavoc",
