@@ -425,6 +425,15 @@ def _directory_scan_options(args) -> dict:
     }
 
 
+def _scan_rules(args):
+    """Select rules for this invocation without changing the shared registry."""
+    if not getattr(args, "no_name_check", False):
+        return None
+    from skillshield.rules import ALL_RULES, RULE_BRAND_NAME_IMPERSONATION
+
+    return [rule for rule in ALL_RULES if rule.id != RULE_BRAND_NAME_IMPERSONATION.id]
+
+
 def cmd_scan(args) -> int:
     from skillshield import SkillScanner
     from skillshield.rules import Severity
@@ -437,7 +446,7 @@ def cmd_scan(args) -> int:
         "info": Severity.INFO,
     }
     min_sev = sev_map.get(args.min_severity.lower(), Severity.INFO)
-    scanner = SkillScanner(min_severity=min_sev, verbose=args.verbose)
+    scanner = SkillScanner(rules=_scan_rules(args), min_severity=min_sev, verbose=args.verbose)
 
     target = getattr(args, "target", None)
     installed = getattr(args, "installed", False)
@@ -657,7 +666,7 @@ def cmd_accept(args) -> int:
 def cmd_check(args) -> int:
     from skillshield import SkillScanner
 
-    scanner = SkillScanner()
+    scanner = SkillScanner(rules=_scan_rules(args))
     result = scanner.scan_text(args.text, name="<inline>")
     _print_result(result, verbose=True, no_color=getattr(args, "no_color", False))
     return 1 if not result.is_safe else 0
@@ -1087,6 +1096,13 @@ Examples:
     p_check.add_argument("text", help="Text to scan (wrap in quotes)")
     p_check.add_argument("--no-color", action="store_true", help="Disable coloured output")
     p_check.set_defaults(func=cmd_check)
+
+    for parser in (p_scan, p_check):
+        parser.add_argument(
+            "--no-name-check",
+            action="store_true",
+            help="Skip the frontmatter skill name impersonation check (SG-015)",
+        )
 
     # lock
     p_lock = sub.add_parser(

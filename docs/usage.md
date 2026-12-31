@@ -35,12 +35,19 @@ Options for `skillshield scan`:
 | `--verbose`, `-v` | | off | Show matched snippets in text output. It also prints `Scanning ...` progress lines to stderr, so JSON and SARIF output on stdout stay valid. |
 | `--ignore-file` | a path | none | Accept the findings listed in this file, such as `.skillshield-ignore`. See [Accepting a reviewed finding](../README.md#accepting-a-reviewed-finding). |
 | `--no-ignore-file` | | off | Do not read any ignore file. |
+| `--no-name-check` | | off | Skip the skill name impersonation check (SG-015) for this run. |
 | `--show-accepted` | | off | List each accepted finding with its reason. |
 | `--exclude` | a path pattern | none | Skip paths matching the pattern, matched against the path relative to the scanned folder, such as `examples/*`. Repeatable. Skipped paths are not scanned and not listed as unscanned. |
 | `--no-recursive` | | off | Scan only the top folder, not subfolders. |
 | `--ext` | an extension such as `md` | default set | Only scan files with the given extensions, replacing the default set for other files. Repeatable; a leading `.` is optional. Recognised agent rule files, JSONL tool listings recognised from their first 64 KiB during folder selection, and compiled Python are still read, as they are with the default set. With `--installed`, `--ext` is passed to the installed scan; `--exclude` and `--no-recursive` are folder-only options. |
 
-`skillshield check` uses all rules and always shows matched snippets.
+`skillshield check` uses all rules by default and always shows matched snippets.
+
+Both `scan` and `check` compare the frontmatter `name` with a [bundled list](../src/skillshield/data/well_known_names.txt) of well-known names, one per line.
+SG-015 reports a MEDIUM finding for close spellings such as `cllawhub` and names with added suffixes such as `clawhub1` or `polymarket-pro`.
+An exact match passes this check. SkillShield does not verify the publisher.
+Use `skillshield scan SKILL.md --no-name-check` to skip only SG-015.
+Other frontmatter checks still run.
 
 Set `NO_COLOR` to any non-empty value, or pass `--no-color` to `scan` or `check`, to disable coloured terminal output. Redirected output stays plain; an empty `NO_COLOR` value leaves terminal colours enabled.
 
@@ -296,6 +303,14 @@ print(result.is_safe)  # True
 ```
 
 The outputs in the comments come from scanning the sample `SKILL.md` above, and a `./skills/` directory that holds that file and one clean file.
+
+To skip the name check in Python, pass a filtered rule list to this scanner instance.
+
+```python
+from skillshield import ALL_RULES, SkillScanner
+
+scanner = SkillScanner(rules=[rule for rule in ALL_RULES if rule.id != "SG-015"])
+```
 
 ## Formerly skillguard
 
