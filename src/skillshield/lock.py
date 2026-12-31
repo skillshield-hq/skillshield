@@ -115,12 +115,73 @@ def find_skills(target: Path, *, manifest_hashes: dict[Path, str] | None = None)
     return sorted(skills)
 
 
-def _hash_file(path: Path) -> str:
+def hash_file(path: Path) -> str:
+    """Return ``sha256:<hex>`` for a regular file, streamed in chunks."""
     digest = hashlib.sha256()
     with path.open("rb") as source:
         while chunk := source.read(_CHUNK_SIZE):
             digest.update(chunk)
     return f"sha256:{digest.hexdigest()}"
+
+
+_hash_file = hash_file
+
+
+def digest_files(files: dict[str, str]) -> str:
+    """Return a single SHA-256 hex digest over a skill's file-hash mapping.
+
+    Entries are sorted by POSIX relative path and formatted as
+    ``<relpath>\\0<value>\\n`` (where ``value`` is ``sha256:<hex>`` or
+    ``symlink:<target>``), matching the ``files`` map stored by ``lock_skill``.
+    """
+    digest = hashlib.sha256()
+    for relpath in sorted(files):
+        digest.update(f"{relpath}\0{files[relpath]}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
+def hash_skill_files(
+    skill: Path,
+    exclude: tuple[int, int] | None = None,
+    *,
+    manifest_hashes: dict[Path, str] | None = None,
+) -> dict[str, str]:
+    """Hash every file in ``skill`` using the same rules as ``lock_skill``.
+
+    Files in skipped directories are left out, except compiled Python, which the
+    scanner reads wherever it sits. Symbolic links are recorded by where they
+    point, and linked directories are not walked. ``exclude`` is the
+    ``(device, inode)`` of a file to leave out (such as the lock file when it
+    sits inside the skill).
+    """
+    files: dict[str, str] = {}
+    skipped = {skill: False}
+    for root, dirs, names in os.walk(skill, onerror=_raise):
+        current = Path(root)
+        in_skipped = skipped[current]
+        for d in list(dirs):
+            path = current / d
+            if path.is_symlink():
+                dirs.remove(d)
+                names.append(d)
+            else:
+                skipped[path] = in_skipped or _dir_is_skipped(path)
+        for name in names:
+            path = current / name
+            if in_skipped and path.suffix.lower() not in COMPILED_PYTHON_EXTENSIONS:
+                continue
+            info = path.lstat()
+            if (info.st_dev, info.st_ino) == exclude:
+                continue
+            key = path.relative_to(skill).as_posix()
+            if stat.S_ISLNK(info.st_mode):
+                files[key] = f"symlink:{os.readlink(path).replace(os.sep, '/')}"
+            elif stat.S_ISREG(info.st_mode):
+                cached = manifest_hashes.get(path) if manifest_hashes is not None else None
+                files[key] = cached or hash_file(path)
+            else:
+                raise LockError(f"{path} is not a regular file, a directory or a symbolic link")
+    return dict(sorted(files.items()))
 
 
 # The frontmatter fields lock records, as the skill declares them to the agent.
@@ -175,40 +236,16 @@ def _scan_files(
     point, and linked directories are not walked. exclude is the (device, inode)
     of the lock file, left out when it sits inside the skill.
     """
-    files: dict[str, str] = {}
+    files = hash_skill_files(skill, exclude, manifest_hashes=manifest_hashes)
     results = {}
-    skipped = {skill: False}
-    for root, dirs, names in os.walk(skill, onerror=_raise):
-        current = Path(root)
-        in_skipped = skipped[current]
-        for d in list(dirs):
-            path = current / d
-            if path.is_symlink():
-                dirs.remove(d)
-                names.append(d)
-            else:
-                skipped[path] = in_skipped or _dir_is_skipped(path)
-        for name in names:
-            path = current / name
-            if in_skipped and path.suffix.lower() not in COMPILED_PYTHON_EXTENSIONS:
-                continue
-            info = path.lstat()
-            if (info.st_dev, info.st_ino) == exclude:
-                continue
-            key = path.relative_to(skill).as_posix()
-            if stat.S_ISLNK(info.st_mode):
-                files[key] = f"symlink:{os.readlink(path).replace(os.sep, '/')}"
-            elif stat.S_ISREG(info.st_mode):
-                cached = manifest_hashes.get(path) if manifest_hashes is not None else None
-                files[key] = cached or _hash_file(path)
-            else:
-                raise LockError(f"{path} is not a regular file, a directory or a symbolic link")
-            if previous is not None and files[key] == previous.get(key):
-                continue
-            if stat.S_ISLNK(info.st_mode) and not path.is_file():
-                continue
-            if _is_scanned(path, skill):
-                results[key] = scanner.scan_file(path)
+    for key, value in files.items():
+        if previous is not None and value == previous.get(key):
+            continue
+        path = skill / key
+        if value.startswith("symlink:") and not path.is_file():
+            continue
+        if _is_scanned(path, skill):
+            results[key] = scanner.scan_file(path)
     unreadable = [str(skill / key) for key, r in results.items() if r.risk_level == "ERROR"]
     if unreadable:
         raise LockError(f"could not scan {', '.join(unreadable)}")
