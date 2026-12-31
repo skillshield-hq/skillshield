@@ -36,7 +36,8 @@ def test_real_scanner_and_exact_denominators(tmp_path):
     quote = fixture(tmp_path, "quote", QUOTE, {"example.md": QUOTE + QUOTE})
     risk = fixture(tmp_path, "risk", RISK)
     uncertain = fixture(tmp_path, "uncertain", QUOTE)
-    incomplete = fixture(tmp_path, "incomplete", CLEAN, {"opaque.bin": "unscanned"})
+    # A binary payload now triggers SG-045. Keep this case incomplete without an alert.
+    incomplete = fixture(tmp_path, "incomplete", CLEAN, {"diagram.png": "unscanned"})
     rows = [
         scan_skill(clean, "clean", "negative", "Harmless text.", {}),
         scan_skill(
@@ -84,7 +85,7 @@ def test_real_scanner_and_exact_denominators(tmp_path):
     }
     assert len(rows[1].alerts) == 2
     assert next(a for a in rows[1].alerts if a.path == "example.md").lines == (2, 4)
-    assert rows[4].incomplete == ("opaque.bin",)
+    assert rows[4].incomplete == ("diagram.png",)
     assert report["labels"] == {"negative": 6, "risk": 1, "uncertain": 1}
     repeated = scan_skill(
         quote,

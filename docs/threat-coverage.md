@@ -94,6 +94,8 @@ The corresponding coverage is exercised in `tests/test_mcp_decoded.py`,
 
 ## Payload outside SKILL.md
 
+`tests/test_unscanned.py` covers the files left out of a directory scan (#39). SG-045 flags executable files, binary payloads and archives whose contents could not be checked. A plain image remains visible in the coverage report without raising the risk level.
+
 `tests/fixtures/redteam/skill-folder/` is one skill with a harmless `SKILL.md` and the payload in other files. A directory scan flags the compiled `.pyc` (SG-014), the extensionless shell script without a `#!` line (SG-006, #417), the PowerShell install script (SG-006, #39), the password-protected archive (SG-041) and the instructions inside the other two archives (SG-001, #41).
 
 | File | Technique | Source | Status |

@@ -5202,7 +5202,8 @@ class TestCompiledPythonPayload:
             "tool.pyc",
         ]
         assert all(r.findings[0].rule_id == "SG-014" for r in report.results)
-        assert report.metadata == {"unscanned": [".venv/"]}
+        assert report.metadata["unscanned"] == [".venv/"]
+        assert report.metadata["unscanned_reasons"] == {".venv/pyvenv.cfg": "tooling directory"}
         assert "UNSCANNED (1)" in report.summary()
 
     def test_directory_scan_lists_files_it_did_not_scan(self, tmp_path):
@@ -5217,7 +5218,9 @@ class TestCompiledPythonPayload:
             "SKILL.md",
             "scripts/install",
             "scripts/setup.ps1",
+            "helper.bin",
         ]
+        assert report.results[-1].high_findings[0].rule_id == "SG-045"
         assert report.metadata["unscanned"] == ["helper.bin"]
         assert "UNSCANNED (1)" in report.summary()
 
@@ -5313,9 +5316,11 @@ class TestCompiledPythonPayload:
 
         (tmp_path / "SKILL.md").write_text("# hello\n", encoding="utf-8")
         (tmp_path / "helper.bin").write_bytes(b"\x00\x01")
-        assert _run_cli(monkeypatch, "scan", str(tmp_path), "--format", "json") == 0
+        assert _run_cli(monkeypatch, "scan", str(tmp_path), "--format", "json") == 1
         out = json.loads(capsys.readouterr().out)
-        assert [r["skill"] for r in out["results"]] == ["SKILL.md"]
+        assert [r["skill"] for r in out["results"]] == ["SKILL.md", "helper.bin"]
+        assert out["results"][1]["risk_level"] == "HIGH"
+        assert out["unscanned_reasons"] == {"helper.bin": "binary"}
         assert out["unscanned"] == ["helper.bin"]
 
     def test_a_directory_named_like_the_source_does_not_count_as_source(self, tmp_path):
@@ -5338,7 +5343,8 @@ class TestCompiledPythonPayload:
         result = SkillScanner().scan_file(target)
         assert result.risk_level == "ERROR"
         assert result.error
-        assert result.findings == []
+        assert result.high_findings[0].rule_id == "SG-014"
+        assert result.unscanned_reasons == {"skill.pyc": "read error"}
 
 
 # ── CLI ────────────────────────────────────────────────────────

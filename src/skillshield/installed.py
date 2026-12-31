@@ -142,6 +142,8 @@ class _CandidateFile:
     # How the file is read as an archive, or ""; from the link's own name when it has one.
     archive: str
     priority: tuple[bool, bool, int, int, int]
+    # A finding made from file metadata alone. Never open this candidate as text.
+    unscanned_result: SkillScanResult | None = None
 
 
 @dataclass
@@ -712,7 +714,8 @@ def scan_installed(
 
     # One file is scanned once for each way its names say to read it.
     chosen_files: dict[tuple[Path, str], _CandidateFile] = {}
-    chosen_unscanned: set[Path] = set()
+    chosen_unscanned: dict[tuple[Path, str], _CandidateFile] = {}
+    reasons: dict[str, str] = {}
     discovery_errors: list[_DiscoveryError] = []
     skipped_items: list[str] = []
 
@@ -805,7 +808,7 @@ def scan_installed(
                     # As with a linked directory, one outside the skill's folder is not opened.
                     skill_folder = skill_root / rel.parts[0] if len(rel.parts) > 1 else skill_root
                     if not resolved_path.is_relative_to(_resolve_path(skill_folder)):
-                        chosen_unscanned.add(entry_path)
+                        reasons[str(entry_path)] = "archive outside scan root"
                         continue
                 script_base = (
                     skill_root / rel.parts[0]
@@ -828,10 +831,6 @@ def scan_installed(
                     )
                 )
 
-                if not is_scannable and not is_compiled:
-                    chosen_unscanned.add(resolved_path)
-                    continue
-
                 if loc.is_instructions:
                     # Each instruction file stands alone, named by where it lives.
                     skill_name = f"{loc.display}/{rel.as_posix()}"
@@ -844,9 +843,10 @@ def scan_installed(
                     len(skill_root.parts),
                     -loc_idx,
                 )
-                existing = chosen_files.get((resolved_path, archive))
+                candidates = chosen_files if is_scannable or is_compiled else chosen_unscanned
+                existing = candidates.get((resolved_path, archive))
                 if existing is None or priority > existing.priority:
-                    chosen_files[resolved_path, archive] = _CandidateFile(
+                    candidates[resolved_path, archive] = _CandidateFile(
                         location_index=loc_idx,
                         location=loc,
                         skill_root=skill_root,
@@ -858,6 +858,22 @@ def scan_installed(
                         archive=archive,
                         priority=priority,
                     )
+
+    # A second location or an archive alias can select a previously skipped file.
+    # Only report files that were not selected under any name.
+    chosen_paths = {path for path, _ in chosen_files}
+    for (path, _), item in chosen_unscanned.items():
+        if path in chosen_paths:
+            continue
+        if extensions is not None and (
+            path.suffix.lower() in SKILL_EXTENSIONS or archive_kind(path.name)
+        ):
+            reasons[str(path)] = "extension filter"
+            continue
+        reasons[str(path)], result = active_scanner._unscanned_file(path, str(path))
+        if result is not None:
+            item.unscanned_result = result
+            chosen_files[path, ""] = item
 
     # Order deterministically by location order, skill name, and resolved path.
     ordered = sorted(
@@ -906,13 +922,16 @@ def scan_installed(
             scan_target = item.entry_path
         else:
             scan_target = item.resolved_path
-        active_scanner._log(
-            f"  Scanning {scan_target} ({item.location.agent}: {item.skill_name})..."
-        )
-        if item.is_compiled:
-            result = active_scanner._scan_compiled_file(scan_target)
+        if item.unscanned_result is not None:
+            result = item.unscanned_result
         else:
-            result = active_scanner.scan_file(scan_target)
+            active_scanner._log(
+                f"  Scanning {scan_target} ({item.location.agent}: {item.skill_name})..."
+            )
+            if item.is_compiled:
+                result = active_scanner._scan_compiled_file(scan_target)
+            else:
+                result = active_scanner.scan_file(scan_target)
         result.agent = item.location.agent
         result.file_path = str(scan_target)
         result.skill_name = item.skill_name
@@ -928,7 +947,7 @@ def scan_installed(
         results.append(result)
     # Tool listings the agents load are compared with each other for SG-110.
     active_scanner.flag_shadowed_tools(
-        [(result, Path(result.file_path)) for result in results if result.file_path]
+        [(r, Path(r.file_path)) for r in results if r.file_path and r.file_path not in reasons]
     )
 
     seen_errors: set[str] = set()
@@ -937,6 +956,7 @@ def scan_installed(
         if key in seen_errors:
             continue
         seen_errors.add(key)
+        reasons[str(failure.path)] = "read error"
         try:
             rel = failure.path.relative_to(failure.skill_root)
             skill_name = rel.parts[0] if len(rel.parts) > 1 else rel.name
@@ -962,12 +982,10 @@ def scan_installed(
         )
         results.append(result)
 
-    chosen_paths = {path for path, _ in chosen_files}
-    unscanned = [str(p) for p in chosen_unscanned if p not in chosen_paths]
     for result in results:
         folder = Path(result.file_path).parent
-        unscanned.extend(str(folder / member) for member in result.unscanned_members)
-    unscanned.sort()
+        for member, reason in result.unscanned_reasons.items():
+            reasons[str(folder / member)] = reason
     skipped = sorted(set(skipped_items))
     metadata: dict[str, object] = {
         "locations": [
@@ -986,8 +1004,9 @@ def scan_installed(
             if loc.is_instructions and loc.file_count
         ],
     }
-    if unscanned:
-        metadata["unscanned"] = unscanned
+    if reasons:
+        metadata["unscanned"] = sorted(reasons)
+        metadata["unscanned_reasons"] = reasons
     if skipped:
         metadata["skipped"] = skipped
 
@@ -1086,8 +1105,10 @@ def format_installed_text(
     unscanned = report.metadata.get("unscanned") or []
     if unscanned:
         lines.append(f"  UNSCANNED ({len(unscanned)})")
+        reasons = report.metadata.get("unscanned_reasons") or {}
         for path in unscanned:
-            lines.append(f"    {shown(path)}")
+            reason = f" ({shown(reasons[path])})" if path in reasons else ""
+            lines.append(f"    {shown(path)}{reason}")
 
     skipped = report.metadata.get("skipped") or []
     if skipped:

@@ -7,6 +7,7 @@ Every command and option, how a scan treats GitHub URLs and installed skills, ex
 ```bash
 skillshield scan SKILL.md                  # scan one file
 skillshield scan ./skills/                 # scan a directory
+skillshield scan ./skills/ --strict        # require complete coverage
 skillshield scan SKILL.md rules/ notes.md  # scan several files and folders as one report
 skillshield scan --installed               # scan skills already installed for local agents
 skillshield scan - < SKILL.md              # scan stdin
@@ -32,6 +33,7 @@ Options for `skillshield scan`:
 | `--installed` | | off | Discover and scan skill folders already installed for common coding agents instead of passing a target path. |
 | `--format` | `text`, `json`, `sarif` | `text` | Output format. |
 | `--min-severity` | `critical`, `high`, `medium`, `low`, `info` | `info` | Only report findings at this severity or above. |
+| `--strict` | | off | Exit 1 on skipped files, skipped archive members or incomplete scans, even with `--fail-on none`. Read errors still exit 2. |
 | `--verbose`, `-v` | | off | Show matched snippets in text output. It also prints `Scanning ...` progress lines to stderr, so JSON and SARIF output on stdout stay valid. |
 | `--ignore-file` | a path | none | Accept the findings listed in this file, such as `.skillshield-ignore`. See [Accepting a reviewed finding](../README.md#accepting-a-reviewed-finding). |
 | `--no-ignore-file` | | off | Do not read any ignore file. |
@@ -141,7 +143,9 @@ It skips tooling folders: `.git`, `node_modules`, `__pycache__`, `.tox` and `.my
 
 It also scans extensionless `.cursorrules`, `.windsurfrules` and `.clinerules` files, plus every file under `.clinerules/`. Roo Code's [documented rule files](https://github.com/RooCodeInc/Roo-Code/blob/main/apps/docs/docs/features/custom-instructions.md) (`.roorules`, `.roorules-*`, `.roo/rules/` and `.roo/rules-*/`) and Zed's [`.rules` instruction file](https://zed.dev/docs/ai/instructions) are included too. Continue's [`.continue/rules/` Markdown and YAML files](https://docs.continue.dev/customize/deep-dives/rules) already use supported extensions.
 
-`.pyc` and `.pyo` files are always collected as well, wherever they sit, including `.git`, `.venv`, `node_modules` and `__pycache__`. They are not part of the extension list above, so passing `extensions` cannot switch the compiled-Python check off. Every other file the scan does not open is listed in `unscanned`, and a skipped tooling folder is listed there once, as `node_modules/`, rather than file by file. The command line, the Python API and the GitHub Action skip the same folders.
+`.pyc` and `.pyo` files are always collected as well, wherever they sit, including `.git`, `.venv`, `node_modules` and `__pycache__`. They are not part of the extension list above, so passing `extensions` cannot switch the compiled-Python check off. The folder report keeps one entry per skipped tooling folder in `unscanned`, such as `node_modules/`. Use `unscanned_reasons` in JSON or `report.metadata.get("unscanned_reasons", {})` in Python for the individual files and their reasons.
+
+SG-045 reports HIGH for unscanned executables, binary payloads and unsupported archives. The check uses names and execute bits without running the files. A scan that stops at an archive limit names the affected archive. Images, unknown types, links outside the scan root and inactive Git hook templates are listed for review. Use `--strict` to fail on those too. Explicit exclusions and folders outside `--no-recursive` are outside the scan scope. Files left out by `--ext` still count towards strict coverage.
 
 ### Example: a skill that triggers SG-011
 
@@ -237,9 +241,9 @@ This text has prompt injection and a URL but no file system access, so SG-011 do
 
 | Command | Exit 1 when | Exit 2 when | Otherwise |
 |---|---|---|---|
-| `skillshield scan` on one file or stdin | the risk level reaches `--fail-on` (HIGH by default) | the path does not exist, or the file cannot be read | 0 |
-| `skillshield scan` on a directory | at least one file reaches `--fail-on` (HIGH by default) | the path does not exist, or any file cannot be read | 0 |
-| `skillshield scan --installed` | at least one file reaches `--fail-on` (HIGH by default) | any file or folder cannot be read (missing locations are skipped) | 0 |
+| `skillshield scan` on one file or stdin | reaches `--fail-on` or has incomplete coverage with `--strict` | the path does not exist, or the file cannot be read | 0 |
+| `skillshield scan` on a directory | reaches `--fail-on` or has incomplete coverage with `--strict` | the path does not exist, or any file cannot be read | 0 |
+| `skillshield scan --installed` | reaches `--fail-on` or has incomplete coverage with `--strict` | any file or folder cannot be read (missing locations are skipped) | 0 |
 | `skillshield check` | there is at least one finding | | 0 |
 | `skillshield lock` | with `--strict`, a skill fetches its instructions at run time (the lock is still written) | the path does not exist, a directory holds no skills, a listing is invalid, or a file or directory in a skill cannot be read or scanned | 0 |
 | `skillshield verify` | a file, a skill, a risk level or an MCP tool changed since the lock | a listing is invalid or the lock file is missing, cannot be read, is not valid JSON or has an unsupported `lock_version`; the path does not exist or holds no skills and none are locked under it, or it is inside a locked skill; or a file or directory in a skill cannot be read or scanned | 0 |

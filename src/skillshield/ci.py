@@ -46,6 +46,7 @@ from skillshield.scanner import (
     _is_extensionless_script,
     _is_tool_listing_file,
     _risk_level,
+    _skipped_folder,
 )
 
 LEVELS = ["SAFE", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
@@ -110,11 +111,8 @@ def _is_scanned(path: Path, root: Path) -> bool:
     suffix = path.suffix.lower()
     if suffix in COMPILED_PYTHON_EXTENSIONS:
         return True
-    current = root
-    for part in path.relative_to(root).parts[:-1]:
-        current = current / part
-        if _dir_is_skipped(current):
-            return False
+    if _skipped_folder(path, root) is not None:
+        return False
     if is_archive(path.name):
         return is_archive_in(path, root)
     return (
@@ -125,16 +123,16 @@ def _is_scanned(path: Path, root: Path) -> bool:
     )
 
 
-def _scan_paths(
+def _scan_report(
     paths: list[str], workspace: Path, min_severity: Severity = Severity.INFO
-) -> tuple[list[SkillScanResult], list[str], list[str]]:
+) -> tuple[BatchScanReport, list[str]]:
     """Scan each path once and collect the files the directory policy skipped."""
     scanner = SkillScanner(min_severity=min_severity)
     results: list[SkillScanResult] = []
     missing: list[str] = []
-    skipped: list[tuple[Path, str]] = []
+    skipped: list[tuple[Path, str, Path]] = []
     walk_error_displays: list[str] = []
-    unscanned_members: list[str] = []
+    unscanned_members: dict[str, str] = {}
     reported_walk_errors: set[Path] = set()
     scanned: set[tuple[Path, str]] = set()
     for raw in paths:
@@ -173,7 +171,7 @@ def _scan_paths(
             # A file an earlier input already scanned is not skipped: the
             # report must not call a file unscanned while its result is listed.
             skipped.extend(
-                (f, displays[f])
+                (f, displays[f], key)
                 for f in all_files
                 if keys[f] not in selected and keys[f] not in scanned
             )
@@ -215,12 +213,34 @@ def _scan_paths(
             display = p / f.relative_to(key) if directory else f
             result.skill_name = _display_path(display, workspace)
             folder = result.skill_name[: -len(f.name)]
-            unscanned_members.extend(f"{folder}{member}" for member in result.unscanned_members)
+            for member, reason in result.unscanned_reasons.items():
+                unscanned_members[f"{folder}{member}"] = reason
             results.append(result)
-    unscanned = [display for f, display in skipped if _scan_identity(f) not in scanned]
-    unscanned.extend(unscanned_members)
-    unscanned.extend(walk_error_displays)
-    return results, missing, list(dict.fromkeys(unscanned))
+    # A later input can explicitly name a file that an earlier folder scan skipped.
+    # Wait for all inputs before reporting any such file.
+    reasons: dict[str, str] = {}
+    for path, display, root in skipped:
+        if display in reasons or _scan_identity(path) in scanned:
+            continue
+        if is_archive(path.name) and not is_archive_in(path, root):
+            reasons[display] = "archive outside scan root"
+            continue
+        tooling = _skipped_folder(path, root) is not None
+        reasons[display], result = scanner._unscanned_file(path, display, tooling=tooling)
+        if result is not None:
+            results.append(result)
+    reasons.update(unscanned_members)
+    reasons.update(dict.fromkeys(walk_error_displays, "unreadable directory"))
+    metadata = {"unscanned": list(reasons), "unscanned_reasons": reasons}
+    return BatchScanReport(results=results, metadata=metadata), missing
+
+
+def _scan_paths(
+    paths: list[str], workspace: Path, min_severity: Severity = Severity.INFO
+) -> tuple[list[SkillScanResult], list[str], list[str]]:
+    """Return results, missing paths and the existing flat list of unscanned paths."""
+    report, missing = _scan_report(paths, workspace, min_severity)
+    return report.results, missing, report.metadata["unscanned"]
 
 
 def scan_paths(
@@ -604,7 +624,9 @@ def run(env: dict[str, str]) -> int:
         print(f"::error::SkillShield: {e}")
         return 2
 
-    results, missing, skipped = _scan_paths(s["paths"], s["workspace"], s["min_severity"])
+    report, missing = _scan_report(s["paths"], s["workspace"], s["min_severity"])
+    results = report.results
+    skipped = report.metadata["unscanned"]
     if ignore is not None:
         for r in results:
             ignore.apply(r, s["workspace"] / r.skill_name)
@@ -617,7 +639,6 @@ def run(env: dict[str, str]) -> int:
     exit_code = decide(results, missing, s["fail_on"])
 
     if s["sarif_file"]:
-        report = BatchScanReport(results=results, metadata={"unscanned": skipped})
         _write(s["sarif_file"], json.dumps(report_to_sarif(report), indent=2))
 
     print(console_report(results, missing, exit_code, skipped, s["sarif_file"]))

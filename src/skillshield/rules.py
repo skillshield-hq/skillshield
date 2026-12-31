@@ -12586,6 +12586,23 @@ RULE_AGENT_MEMORY_WRITE = Rule(
     ],
 )
 
+# Like SG-014 and SG-041, this is a file check. A mention of a file in prose is harmless.
+RULE_UNSCANNED_PAYLOAD = Rule(
+    id="SG-045",
+    name="Unscanned Executable or Archive",
+    severity=Severity.HIGH,
+    description=(
+        "The skill includes an executable, binary payload or archive whose contents "
+        "could not be checked. Trail of Bits found that scanners could miss payloads "
+        "in files shipped alongside a harmless skill (OWASP AST08)."
+    ),
+    remediation=(
+        "Remove the file or supply reviewable source or unpacked files. "
+        "Verify the contents independently before running or installing the skill."
+    ),
+    tags=["unscanned", "supply-chain", "owasp-asi04", "owasp-ast01", "owasp-ast08", "owasp-mcp04"],
+)
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -12641,4 +12658,5 @@ ALL_RULES: list[Rule] = [
     RULE_AGENT_CONDITIONAL,
     RULE_ENCRYPTED_ARCHIVE,
     RULE_AGENT_MEMORY_WRITE,
+    RULE_UNSCANNED_PAYLOAD,
 ]

@@ -275,7 +275,27 @@ def test_symlink_note_keeps_json_valid(monkeypatch, patch_urlopen):
             monkeypatch, "scan", "https://github.com/owner/repo", "--format", "json"
         )
     assert code == 0
-    json.loads(out)
+    assert json.loads(out)["unscanned_reasons"] == {"AGENTS.md": "symbolic link"}
+
+
+def test_strict_only_counts_links_in_the_selected_scope(monkeypatch, patch_urlopen):
+    url = "https://github.com/owner/repo"
+    with patch_urlopen(_zip_with_link()):
+        assert run_cli(monkeypatch, "scan", url, "--strict")[0] == 1
+        assert run_cli(monkeypatch, "scan", url, "--strict", "--exclude", "AGENTS.md")[0] == 0
+        assert run_cli(monkeypatch, "scan", url + "/tree/main/skills", "--strict")[0] == 0
+
+
+def test_unscanned_download_keeps_executable_metadata(monkeypatch, patch_urlopen):
+    tool = zipfile.ZipInfo("repo-main/skills/helper")
+    tool.create_system = 3
+    tool.external_attr = 0o755 << 16
+    with patch_urlopen(make_zip({tool: b""})):
+        code, out = run_cli(
+            monkeypatch, "scan", "https://github.com/owner/repo", "--format", "json"
+        )
+    assert code == 1
+    assert json.loads(out)["unscanned_reasons"] == {"skills/helper": "executable"}
 
 
 def test_payload_next_to_symlink_is_still_found(monkeypatch, patch_urlopen):

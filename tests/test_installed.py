@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -524,8 +525,47 @@ class TestSymlinksDedupeAndErrors:
         out = capsys.readouterr().out
         assert code == 1
         assert "SG-014" in out
+        assert "SG-045" in out
         assert "UNSCANNED (1)" in out
-        assert str((skill_dir / "archive.bin").resolve()) in out
+        assert f"{(skill_dir / 'archive.bin').resolve()} (binary)" in out.split("UNSCANNED (1)")[1]
+
+    def test_unscanned_findings_follow_the_installed_skill(self, isolated_env, monkeypatch, capsys):
+        home, _ = isolated_env
+        root = home / ".claude" / "skills"
+        helper = _write_skill(root, "report", "", "helper.so").resolve()
+        image = _write_skill(root, "report", "", "diagram.png").resolve()
+        # Even a folder with no text files has a file to review.
+        code = _run_cli(monkeypatch, "scan", "--installed", "--format", "json")
+        out = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert out["unscanned"] == sorted([str(helper), str(image)])
+        assert sorted(out["unscanned_reasons"]) == out["unscanned"]
+        assert all(out["unscanned_reasons"].values())
+        (result,) = out["results"]
+        assert result["skill"] == "report"
+        assert result["agent"] == "Claude Code"
+        assert result["path"] == str(helper)
+        assert result["risk_level"] == "HIGH"
+        assert [f["id"] for f in result["findings"]] == ["SG-045"]
+        filtered = _run_cli(
+            monkeypatch, "scan", "--installed", "--min-severity", "critical", "--format", "json"
+        )
+        assert filtered == 0
+        assert json.loads(capsys.readouterr().out)["unscanned_reasons"] == out["unscanned_reasons"]
+
+    def test_installed_archive_image_is_listed_with_reason(self, isolated_env, monkeypatch, capsys):
+        home, _ = isolated_env
+        path = _write_skill(home / ".claude" / "skills", "report", "", "icons.zip")
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("diagram.png", b"")
+        code = _run_cli(monkeypatch, "scan", "--installed", "--format", "sarif")
+        run = json.loads(capsys.readouterr().out)["runs"][0]
+        assert code == 0
+        assert not run["results"]
+        member = f"{path.resolve()}!diagram.png"
+        assert run["properties"]["unscanned"] == [member]
+        assert run["properties"]["unscanned_reasons"][member]
+        assert _run_cli(monkeypatch, "scan", "--installed", "--strict") == 1
 
     def test_compiled_alias_over_text_target_stays_compiled(
         self, isolated_env, monkeypatch, capsys

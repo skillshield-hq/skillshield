@@ -88,6 +88,8 @@ class SkillScanResult:
     # that needs a password.
     unscanned_members: list[str] = field(default_factory=list)
     domains: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Same names as unscanned_members, including a file itself on a read failure.
+    unscanned_reasons: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_safe(self) -> bool:
@@ -243,11 +245,13 @@ class BatchScanReport:
                 lines.append(f"    {shown(r.skill_name)}: {shown(r.scan_warning)}")
 
         # Files the walk refused to open are named too, so skipping is visible.
-        unscanned = self.metadata.get("unscanned") or []
+        reasons = self.metadata.get("unscanned_reasons") or {}
+        unscanned = reasons or self.metadata.get("unscanned") or []
         if unscanned:
             lines.append(f"  UNSCANNED ({len(unscanned)})")
             for name in unscanned:
-                lines.append(f"    {shown(name)}")
+                reason = f" ({shown(reasons[name])})" if name in reasons else ""
+                lines.append(f"    {shown(name)}{reason}")
 
         lines += ["=" * 64, ""]
         return "\n".join(lines)

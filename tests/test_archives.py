@@ -247,7 +247,8 @@ def test_nesting_stops_at_the_depth_limit(tmp_path):
     for level in range(archives.MAX_ARCHIVE_DEPTH):
         data = _zip({f"{level}.zip": data})
     result = _scan(tmp_path, "a.zip", data)
-    assert result.findings == []
+    assert _rules(result) == {"SG-045"}
+    assert result.risk_level == "HIGH"
     assert "nested more than 3 archives deep" in result.scan_warning
 
 
@@ -255,6 +256,8 @@ def test_nesting_stops_at_the_depth_limit(tmp_path):
 def test_a_damaged_archive_is_an_error_not_safe(tmp_path, name):
     result = _scan(tmp_path, name, b"not an archive")
     assert result.risk_level == "ERROR"
+    assert result.high_findings[0].rule_id == "SG-045"
+    assert result.unscanned_reasons == {name: "unreadable archive"}
     assert result.error.startswith(f"cannot read {name}: ")
 
 
@@ -610,7 +613,8 @@ def test_an_archive_given_by_name_lists_its_unscanned_members(tmp_path, monkeypa
     other = tmp_path / "notes.txt"
     other.write_bytes(SAFE)
     code, out = _run_cli(monkeypatch, capsys, "scan", path)
-    assert code == 0 and "a.zip!payload.exe" in out
+    assert code == 1 and "a.zip!payload.exe (binary)" in out
+    assert "SG-045" in out
     _, out = _run_cli(monkeypatch, capsys, "scan", path, "--format", "json")
     assert json.loads(out)["unscanned"] == ["a.zip!payload.exe"]
     _, out = _run_cli(monkeypatch, capsys, "scan", path, "--format", "sarif")
