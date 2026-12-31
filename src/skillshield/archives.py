@@ -95,6 +95,7 @@ class ArchiveMember(NamedTuple):
     name: str  # in the archive that holds it, such as "notes.txt"
     archive: str  # the name of the archive that holds it
     data: bytes
+    executable: bool = False
 
 
 @dataclass
@@ -108,6 +109,8 @@ class ArchiveContents:
     # Limits that stopped the read, and members that could not be read.
     limits: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Keep names separate from the human-readable errors. A name may itself contain ":".
+    unreadable: dict[str, str] = field(default_factory=dict)
 
 
 def archive_kind(name: str) -> str:
@@ -164,17 +167,21 @@ class _Reader:
         read = self._tar if archive_kind(name) == "tar" else self._zip
         members = read(data, prefix)
         try:
-            for member, body in members:
+            for member, body, executable in members:
                 path = f"{prefix}{member}"
                 if not is_archive(member):
-                    self.contents.members.append(ArchiveMember(path, member, name, body))
+                    self.contents.members.append(
+                        ArchiveMember(path, member, name, body, executable)
+                    )
                 elif depth >= MAX_ARCHIVE_DEPTH:
+                    self.contents.unreadable[path] = "archive nesting limit"
                     self.contents.limits.append(
                         f"{path} is nested more than {MAX_ARCHIVE_DEPTH} archives deep"
                     )
                 else:
                     self.read(body, member, f"{path}!", depth + 1)
         except _READ_ERRORS as exc:
+            self.contents.unreadable[label] = "unreadable archive"
             detail = str(exc) or type(exc).__name__
             self.contents.errors.append(f"{label}: {detail}" if label else detail)
 
@@ -197,7 +204,7 @@ class _Reader:
         self._members.charge(0)
         self._tars.charge(0)
 
-    def _zip(self, data: bytes, prefix: str) -> Iterator[tuple[str, bytes]]:
+    def _zip(self, data: bytes, prefix: str) -> Iterator[tuple[str, bytes, bool]]:
         # zipfile builds an object for every directory entry when it opens the archive, so
         # entries are counted first. An archive stored inside this one adds to the count,
         # hence the wider margin; the exact limit is applied to each member below.
@@ -217,6 +224,7 @@ class _Reader:
                     self.contents.encrypted.append(f"{prefix}{info.filename}")
                     continue
                 if info.compress_type not in _ZIP_METHODS:
+                    self.contents.unreadable[f"{prefix}{info.filename}"] = "unsupported compression"
                     self.contents.errors.append(
                         f"{prefix}{info.filename}: its compression method is not supported"
                     )
@@ -229,15 +237,19 @@ class _Reader:
                         body = self._members.read(stream)
                 except _READ_ERRORS as exc:
                     # One damaged member must not hide the ones after it.
+                    self.contents.unreadable[f"{prefix}{info.filename}"] = (
+                        "unreadable archive member"
+                    )
                     self.contents.errors.append(f"{prefix}{info.filename}: {exc}")
                     continue
                 if len(body) != declared:
                     self.contents.errors.append(
                         f"{prefix}{info.filename}: it holds {len(body)} bytes, not {declared}"
                     )
-                yield info.filename, body
+                executable = info.create_system == 3 and bool((info.external_attr >> 16) & 0o111)
+                yield info.filename, body, executable
 
-    def _tar(self, data: bytes, prefix: str) -> Iterator[tuple[str, bytes]]:
+    def _tar(self, data: bytes, prefix: str) -> Iterator[tuple[str, bytes, bool]]:
         if data.startswith(b"\x1f\x8b"):
             # Unpacked here rather than by tarfile, which would decompress past the limit
             # to skip over a large member.
@@ -258,7 +270,7 @@ class _Reader:
                 if stream is None:
                     self.contents.skipped.append(f"{prefix}{info.name}")
                     continue
-                yield info.name, self._members.read(stream)
+                yield info.name, self._members.read(stream), bool(info.mode & 0o111)
             # tarfile stops without an error at a damaged header after the first one. A tar
             # ends there with zeros, or with nothing.
             if data[archive.offset : archive.offset + tarfile.BLOCKSIZE].strip(b"\0"):
@@ -271,7 +283,7 @@ def read_archive_file(path: Path) -> ArchiveContents:
         data = stream.read(MAX_ARCHIVE_FILE_BYTES + 1)
     if len(data) > MAX_ARCHIVE_FILE_BYTES:
         limit = f"it is larger than {MAX_ARCHIVE_FILE_BYTES // 1024**2} MB"
-        return ArchiveContents(limits=[limit])
+        return ArchiveContents(limits=[limit], unreadable={"": "archive size limit"})
     return read_archive(data, path.name)
 
 
@@ -282,6 +294,7 @@ def read_archive(data: bytes, name: str) -> ArchiveContents:
         reader.read(data, name, "", 1)
         reader.finish()
     except _LimitReached as exc:
+        reader.contents.unreadable[""] = "archive read limit"
         reader.contents.limits.append(str(exc))
     return reader.contents
 

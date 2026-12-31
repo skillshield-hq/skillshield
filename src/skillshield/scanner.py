@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 import time
 import unicodedata
@@ -39,6 +40,7 @@ from skillshield.rules import (
     RULE_OVERSIZED_DESCRIPTION,
     RULE_TOOL_SHADOWING,
     RULE_UNRESTRICTED_SHELL_TOOLS,
+    RULE_UNSCANNED_PAYLOAD,
     Rule,
     Severity,
     _check_hidden_html_comments,
@@ -377,6 +379,29 @@ def _is_tool_listing_file(path: Path) -> bool:
 
 # Compiled Python that Python runs directly but a text scanner cannot read.
 COMPILED_PYTHON_EXTENSIONS = {".pyc", ".pyo"}
+
+# Classify files the scanner did not open by their name and mode only. In particular,
+# do not read extra files in tooling directories or follow links to identify a format.
+_BINARY_PAYLOADS = {".so", ".dll", ".exe", ".bin", ".dylib", ".pyd", ".com", ".msi", ".wasm"}
+_OTHER_ARCHIVES = {".7z", ".rar", ".gz", ".bz2", ".xz", ".zst", ".tbz", ".tbz2", ".txz", ".whl"}
+_BINARY_ASSETS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp", ".pdf", ".mp3", ".mp4"}
+
+
+def _unscanned_kind(path: PurePath, executable: bool) -> tuple[str, bool]:
+    """Reason and whether a skipped file warrants a finding, on disk or in an archive."""
+    suffix = path.suffix.lower()
+    if is_archive(path.name) or suffix in _OTHER_ARCHIVES:
+        return "archive", True
+    if suffix in _BINARY_PAYLOADS or re.search(r"\.so(?:\.\d+)+$", path.name, re.I):
+        return "binary", True
+    if executable:
+        return "executable", True
+    if suffix in _BINARY_ASSETS:
+        return "binary", False
+    if suffix == ".jsonl":
+        return "not a tool listing", False
+    return "unknown type", False
+
 
 # Directories that hold tooling or dependencies, never skills the repo ships.
 SKIP_DIRS = {
@@ -2250,6 +2275,50 @@ class SkillScanner:
             domains=domains,
         )
 
+    def _unscanned_file(
+        self, path: Path, name: str, *, tooling: bool = False, executable: bool = False
+    ) -> tuple[str, SkillScanResult | None]:
+        """Keep coverage independent of the configured rules and severity threshold."""
+        try:
+            mode = path.lstat().st_mode
+        except OSError:
+            mode = 0
+        if stat.S_ISLNK(mode):
+            return "symbolic link", None
+        # Git creates executable, inactive hook templates in every fresh checkout.
+        # Keep them visible to --strict without making every repository HIGH.
+        if tooling and path.match(".git/hooks/*.sample"):
+            return "Git hook sample", None
+        reason, risky = _unscanned_kind(path, executable or bool(mode & 0o111))
+        if tooling:
+            reason = f"tooling directory, {reason}" if risky else "tooling directory"
+        if not risky:
+            return reason, None
+        rule = next((r for r in self.rules if r.id == RULE_UNSCANNED_PAYLOAD.id), None)
+        if rule is None or self._below_min_severity(rule.severity):
+            return reason, None
+        finding = Finding(rule=rule, snippets=[f"{name} ({reason})"], line_numbers=[1])
+        score = _compute_risk_score([finding])
+        return reason, SkillScanResult(
+            skill_name=name,
+            findings=[finding],
+            risk_score=score,
+            risk_level=_risk_level(score, [finding]),
+        )
+
+    def _read_error(self, path: Path, error: Exception) -> SkillScanResult:
+        """A read failure still exits 2 even when the file also warrants a finding."""
+        _, result = self._unscanned_file(path, path.name)
+        if result is None:
+            result = SkillScanResult(
+                skill_name=path.name, findings=[], risk_score=0, risk_level="ERROR"
+            )
+        result.risk_level = "ERROR"
+        result.error = str(error)
+        result.unscanned_members = [path.name]
+        result.unscanned_reasons = {path.name: "read error"}
+        return result
+
     def scan_file(self, path: str | Path, encoding: str = "utf-8") -> SkillScanResult:
         """
         Scan a skill file.
@@ -2270,13 +2339,7 @@ class SkillScanner:
         try:
             text = _read_text(p, encoding)
         except Exception as e:
-            return SkillScanResult(
-                skill_name=p.name,
-                findings=[],
-                risk_score=0.0,
-                risk_level="ERROR",
-                error=str(e),
-            )
+            return self._read_error(p, e)
         return self._scan_file_text(text, p)
 
     def _scan_file_text(self, text: str, p: PurePath) -> SkillScanResult:
@@ -2324,15 +2387,19 @@ class SkillScanner:
         try:
             contents = read_archive_file(path)
         except OSError as exc:
-            return SkillScanResult(
-                skill_name=name, findings=[], risk_score=0.0, risk_level="ERROR", error=str(exc)
-            )
+            return self._read_error(path, exc)
         merged: dict[str, Finding] = {}
         domains: dict[str, dict] = {}
         warnings = [f"{name} was not read in full: {limit}" for limit in contents.limits]
         errors = [f"cannot read {name}: {error}" for error in contents.errors]
         # Listed whichever rules run, so a filtered SG-041 does not leave them unmentioned.
-        unscanned = [f"{name}!{m}" if m else name for m in contents.encrypted + contents.skipped]
+        reasons = {f"{name}!{m}" if m else name: "password-protected" for m in contents.encrypted}
+        reasons.update({f"{name}!{m}": "link or special file" for m in contents.skipped})
+        risky = []
+        for member_path, reason in contents.unreadable.items():
+            label = f"{name}!{member_path}" if member_path else name
+            reasons[label] = reason
+            risky.append(f"{label} ({reason})")
         lines = chars = 0
 
         def add(rule: Rule, severity: Severity, snippets: list[str]) -> None:
@@ -2368,7 +2435,10 @@ class SkillScanner:
                 continue
             office = is_office_text(member)
             if not office and not _is_text_member(inner, data):
-                unscanned.append(label)
+                reason, is_risky = _unscanned_kind(inner, member.executable)
+                reasons[label] = reason
+                if is_risky:
+                    risky.append(f"{label} ({reason})")
                 continue
             text = decode_text(data, _member_encoding(data))
             if office:
@@ -2386,6 +2456,7 @@ class SkillScanner:
             lines += result.line_count
             chars += result.char_count
         add_scan_rule(RULE_COMPILED_PYTHON.id, compiled)
+        add_scan_rule(RULE_UNSCANNED_PAYLOAD.id, risky)
         if len(errors) > _MAX_ARCHIVE_ERRORS:
             more = len(errors) - _MAX_ARCHIVE_ERRORS
             errors[_MAX_ARCHIVE_ERRORS:] = [f"and {more} more members of {name}"]
@@ -2406,7 +2477,8 @@ class SkillScanner:
             scan_complete=not warning,
             scan_warning=warning,
             domains=domains,
-            unscanned_members=unscanned,
+            unscanned_members=list(reasons),
+            unscanned_reasons=reasons,
         )
 
     def _scan_compiled_file(self, path: Path, base: Path | None = None) -> SkillScanResult:
@@ -2417,19 +2489,13 @@ class SkillScanner:
         """
         name = path.relative_to(base).as_posix() if base is not None else path.name
         self._log(f"  Scanning {name} (compiled)...")
+        error = ""
         try:
             with path.open("rb") as compiled:
                 compiled.read(1)
         except OSError as exc:
-            # An unreadable path is an error, not a finding: CI reserves exit
-            # code 2 for a file it could not read at all.
-            return SkillScanResult(
-                skill_name=name,
-                findings=[],
-                risk_score=0.0,
-                risk_level="ERROR",
-                error=str(exc),
-            )
+            # The suffix still warrants SG-014. Keep the read error for exit code 2.
+            error = str(exc) or type(exc).__name__
         snippet = name
         source = compiled_source_path(path)
         if not source.is_file():
@@ -2445,7 +2511,10 @@ class SkillScanner:
             skill_name=name,
             findings=findings,
             risk_score=score,
-            risk_level=_risk_level(score, findings),
+            risk_level="ERROR" if error else _risk_level(score, findings),
+            error=error,
+            unscanned_members=[path.name] if error else [],
+            unscanned_reasons={path.name: "read error"} if error else {},
             scan_time_ms=0.0,
             line_count=0,
             char_count=0,
@@ -2459,6 +2528,7 @@ class SkillScanner:
         on_progress: Callable[[str, int, int], None] | None = None,
         *,
         exclude: Iterable[str] | None = None,
+        _executable_paths: set[Path] | None = None,
     ) -> BatchScanReport:
         """
         Scan all skill files in a directory.
@@ -2484,6 +2554,7 @@ class SkillScanner:
             walk_errors.append((Path(error.filename) if error.filename else base, error))
 
         all_files: list[Path] = []
+        reasons: dict[str, str] = {}
         for root, directories, filenames in os.walk(base, topdown=True, onerror=record_walk_error):
             # Paths the user asked to leave out are pruned before descending, so
             # an unreadable excluded folder is never entered or reported.
@@ -2493,18 +2564,27 @@ class SkillScanner:
                     for name in directories
                     if not _matches_exclude(Path(root, name), base, patterns)
                 ]
-            # Regular files only, symlinks to one included: a named pipe or device in a
-            # skill folder would block the scan when opened.
-            all_files.extend(
-                path for path in (Path(root, name) for name in filenames) if path.is_file()
-            )
+            # os.walk never descends into linked directories. A named pipe or
+            # device would block when opened. Report these without opening them.
+            if recursive:
+                for name in directories:
+                    path = Path(root, name)
+                    if path.is_symlink():
+                        reasons[path.relative_to(base).as_posix()] = "directory link"
+            for filename in filenames:
+                path = Path(root, filename)
+                if patterns and _matches_exclude(path, base, patterns):
+                    continue
+                try:
+                    if path.is_file():
+                        all_files.append(path)
+                    else:
+                        reasons[path.relative_to(base).as_posix()] = "link or special file"
+                except OSError as exc:
+                    walk_errors.append((path, exc))
             if not recursive:
                 break
         all_files.sort()
-        # Paths the user asked to leave out are not read, and not reported as
-        # unscanned either: leaving them out was the request.
-        if patterns:
-            all_files = [path for path in all_files if not _matches_exclude(path, base, patterns)]
         # Tooling folders (.git, node_modules, a real venv...) are skipped, as in
         # the GitHub Action, and each is listed once under unscanned rather than
         # every file in it. Compiled Python inside them is still collected below.
@@ -2543,19 +2623,35 @@ class SkillScanner:
             if p.suffix.lower() in COMPILED_PYTHON_EXTENSIONS and p not in selected_paths
         ]
 
-        selected = set(paths) | set(compiled)
-        unscanned = [
-            path.relative_to(base).as_posix()
-            for path in all_files
-            if path not in selected and skipped_folders[path] is None
-        ]
-        unscanned += sorted(
-            {
-                folder.relative_to(base).as_posix() + "/"
-                for path, folder in skipped_folders.items()
-                if folder is not None and path not in selected
-            }
-        )
+        # Keep the compact path list for existing clients. The reason map names
+        # each individual file, including those inside a skipped tooling folder.
+        selected = selected_paths | set(compiled)
+        unscanned = set(reasons)
+        flagged: list[SkillScanResult] = []
+        for path, skipped in skipped_folders.items():
+            if path in selected:
+                continue
+            name = path.relative_to(base).as_posix()
+            unscanned.add(skipped.relative_to(base).as_posix() + "/" if skipped else name)
+            if is_archive(path.name) and not is_archive_in(path, base):
+                reasons[name] = "archive outside scan root"
+                continue
+            if (
+                extensions is not None
+                and not skipped
+                and (path.suffix.lower() in SKILL_EXTENSIONS or is_archive(path.name))
+            ):
+                reasons[name] = "extension filter"
+                continue
+            reason, finding = self._unscanned_file(
+                path,
+                name,
+                tooling=skipped is not None,
+                executable=_executable_paths is not None and path in _executable_paths,
+            )
+            reasons[name] = reason
+            if finding is not None:
+                flagged.append(finding)
         self._log(
             f"  Found {len(paths)} skill files and {len(compiled)} compiled files in {directory}"
         )
@@ -2570,14 +2666,22 @@ class SkillScanner:
             result.skill_name = name
             results.append(result)
             folder = name[: -len(path.name)]
-            unscanned.extend(f"{folder}{member}" for member in result.unscanned_members)
+            for member, reason in result.unscanned_reasons.items():
+                unscanned.add(folder + member)
+                reasons[folder + member] = reason
             scanned.append((result, path))
         self.flag_shadowed_tools(scanned)
 
         for i, path in enumerate(compiled, start=len(paths)):
             name = path.relative_to(base).as_posix()
             on_progress and on_progress(name, i + 1, total)
-            results.append(self._scan_compiled_file(path, base))
+            result = self._scan_compiled_file(path, base)
+            results.append(result)
+            if result.error:
+                unscanned.add(name)
+                reasons[name] = "read error"
+
+        results.extend(flagged)
 
         for path, error in walk_errors:
             if patterns:
@@ -2590,7 +2694,8 @@ class SkillScanner:
                 name = path.relative_to(base).as_posix()
             except ValueError:
                 name = str(path)
-            unscanned.append(name)
+            unscanned.add(name)
+            reasons[name] = "read error"
             results.append(
                 SkillScanResult(
                     skill_name=name,
@@ -2601,7 +2706,12 @@ class SkillScanner:
                 )
             )
 
-        metadata = {"unscanned": sorted(unscanned)} if unscanned else {}
+        metadata = {}
+        if unscanned:
+            metadata = {
+                "unscanned": sorted(unscanned),
+                "unscanned_reasons": dict(sorted(reasons.items())),
+            }
         return BatchScanReport(results=results, metadata=metadata)
 
     def flag_shadowed_tools(self, files: list[tuple[SkillScanResult, Path]]) -> None:
@@ -2625,7 +2735,11 @@ class SkillScanner:
                 self._rescore(result)
             if rule is None:
                 continue
-            if result.risk_level == "ERROR" or Path(path).suffix.lower() not in LISTING_EXTENSIONS:
+            if (
+                result.risk_level == "ERROR"
+                or Path(path).suffix.lower() not in LISTING_EXTENSIONS
+                or any(f.rule_id == RULE_UNSCANNED_PAYLOAD.id for f in result.findings)
+            ):
                 continue
             try:
                 listing = parse_listing(

@@ -219,6 +219,7 @@ def report_to_sarif(report: BatchScanReport) -> dict[str, Any]:
     log = results_to_sarif(report.results)
     properties = log["runs"][0].setdefault("properties", {})
     properties["unscanned"] = report.metadata.get("unscanned") or []
+    properties["unscanned_reasons"] = report.metadata.get("unscanned_reasons") or {}
     if "skipped" in report.metadata:
         properties["skipped"] = report.metadata["skipped"]
     if "locations" in report.metadata:

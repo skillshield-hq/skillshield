@@ -20,12 +20,15 @@ skillshield scan ./skills/
   Safe:             1
   Flagged:          1
   Critical:         1
+  Unreadable:       0
   Flag rate:        50%
 ----------------------------------------------------------------
   CRITICAL RISK (1)
     [80] SKILL.md
          -> SG-011: Lethal Trifecta (Supply Chain Attack Pattern)
          -> SG-001: Prompt Injection
+  UNSCANNED (1)
+    logo.png (binary)
 ================================================================
 
 ```
@@ -88,7 +91,7 @@ skillshield scan SKILL.md --format json
 }
 ```
 
-For a directory, the output has `total`, `flagged`, `critical`, `errors`, `flag_rate`, `unscanned` and `results`. `unscanned` lists what the scan did not open, relative to the scanned directory; an empty list alone does not mean everything was read. A file read only in part, such as an archive over a size limit, has a `scan_warning` in its result, and one that could not be read has an `error`, so check those too. An entry with a `!`, such as `skill/a.zip!payload.exe`, is a member of the archive before the `!`, not a file of its own. For a single archive, `unscanned` is there only when a member was not read. Each entry in `results` has `skill`, `risk_level`, `risk_score` and `findings`. Findings in a directory scan have `id`, `name`, `severity`, `tags`, `description` and up to 3 `snippets`. They do not have `remediation` or `line_numbers`.
+For a directory, the output has `total`, `flagged`, `critical`, `errors`, `flag_rate`, `unscanned`, `unscanned_reasons` and `results`. The reason map lists each skipped path, including individual files inside tooling folders. A skipped file with an SG-045 finding appears in both the coverage report and the risk results. The scanner counted the file check in `total`, even though it could not review the contents. `unscanned` lists what the scan did not open, relative to the scanned directory; an empty list alone does not mean everything was read. A file read only in part, such as an archive over a size limit, has a `scan_warning` in its result, and one that could not be read has an `error`, so check those too. An entry with a `!`, such as `skill/a.zip!payload.exe`, is a member of the archive before the `!`, not a file of its own. For a single archive, `unscanned` is there only when a member was not read. Each entry in `results` has `skill`, `risk_level`, `risk_score` and `findings`. Findings in a directory scan have `id`, `name`, `severity`, `tags`, `description` and up to 3 `snippets`. They do not have `remediation` or `line_numbers`.
 
 ```bash
 skillshield scan ./skills/ --format json
@@ -102,9 +105,11 @@ skillshield scan ./skills/ --format json
   "errors": 0,
   "flag_rate": 0.5,
   "unscanned": [
-    "logo.png",
-    "tools.zip!setup.exe"
+    "logo.png"
   ],
+  "unscanned_reasons": {
+    "logo.png": "binary"
+  },
   "results": [
     {
       "skill": "SKILL.md",
@@ -167,5 +172,5 @@ skillshield scan ./skills/ --format sarif > skillshield.sarif
 
 - CRITICAL and HIGH findings have the level `error`. MEDIUM is `warning`, LOW is `note` and INFO is `none`.
 - Each result has one location per matched line, up to 5. A finding with no line numbers, such as a plain-text SG-011 match, points at line 1. Decoded MCP metadata matches, including SG-011, use the tool’s start line.
-- The rule list in the log always holds all 52 rules.
-- What the scan did not open, archive members such as `skill/a.zip!payload.exe` included, is listed in `runs[0].properties.unscanned`. That list can be empty for a scan that is not complete, so check `runs[0].invocations` too: a file read only in part has a `warning` notification there, and a file that could not be read an `error` one. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.
+- The rule list in the log always holds all 53 rules.
+- What the scan did not open, archive members such as `skill/a.zip!payload.exe` included, is listed in `runs[0].properties.unscanned`. The individual reasons are in `runs[0].properties.unscanned_reasons`. The list can be empty for a scan that is not complete, so check `runs[0].invocations` too: a file read only in part has a `warning` notification there, and a file that could not be read an `error` one. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.

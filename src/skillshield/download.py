@@ -40,6 +40,7 @@ class DownloadedArchive:
     commit: str | None
     url: str
     skipped_links: list[str] = field(default_factory=list)
+    executable_paths: set[Path] = field(default_factory=set)
 
     def __enter__(self) -> "DownloadedArchive":
         return self
@@ -171,8 +172,8 @@ def _is_symlink(info: zipfile.ZipInfo) -> bool:
     return ((info.external_attr >> 16) & 0o170000) == 0o120000
 
 
-def _safe_extract(data: bytes, destination: Path) -> list[str]:
-    """Unpack the archive, skipping symbolic links. Returns the links skipped.
+def _safe_extract(data: bytes, destination: Path) -> tuple[list[str], set[Path]]:
+    """Return skipped links and executable names without granting execute permission.
 
     A symbolic link is never created: it could point outside the folder. Links are
     common in skill repositories (for example AGENTS.md pointing to CLAUDE.md), so
@@ -190,12 +191,15 @@ def _safe_extract(data: bytes, destination: Path) -> list[str]:
                 if total > MAX_UNPACKED_BYTES:
                     raise DownloadError("archive unpacks to more than the 500 MB limit")
             skipped: list[str] = []
+            executable: set[Path] = set()
             for info in infos:
                 if _is_symlink(info):
                     skipped.append(info.filename)
                 else:
-                    archive.extract(info, destination)
-            return skipped
+                    path = archive.extract(info, destination)
+                    if info.create_system == 3 and (info.external_attr >> 16) & 0o111:
+                        executable.add(Path(path))
+            return skipped, executable
     except DownloadError:
         raise
     except Exception as exc:
@@ -222,13 +226,19 @@ def fetch_github(url: str) -> DownloadedArchive:
     data, commit = _download_archive(owner, repo, ref)
     directory = Path(tempfile.mkdtemp(prefix="skillshield-"))
     try:
-        skipped = _safe_extract(data, directory)
+        skipped, executable = _safe_extract(data, directory)
         root = next((entry for entry in directory.iterdir() if entry.is_dir()), directory)
         scan_dir = _resolve_scan_dir(root, subpath, url)
-        prefix = f"{root.name}/"
-        links = [name.removeprefix(prefix) for name in skipped]
+        prefix = scan_dir.relative_to(directory.resolve()).as_posix()
+        prefix = "" if prefix == "." else prefix + "/"
+        links = [name.removeprefix(prefix) for name in skipped if name.startswith(prefix)]
         return DownloadedArchive(
-            directory=directory, scan_dir=scan_dir, commit=commit, url=url, skipped_links=links
+            directory=directory,
+            scan_dir=scan_dir,
+            commit=commit,
+            url=url,
+            skipped_links=links,
+            executable_paths=executable,
         )
     except BaseException:
         shutil.rmtree(directory, ignore_errors=True)

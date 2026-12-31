@@ -159,7 +159,8 @@ def _print_result(result, verbose: bool = False, no_color: bool = False) -> None
     if result.unscanned_members:
         print(f"  Unscanned ({len(result.unscanned_members)}):")
         for member in result.unscanned_members:
-            print(f"    {shown(member)}")
+            reason = result.unscanned_reasons.get(member)
+            print(f"    {shown(member)}" + (f" ({shown(reason)})" if reason else ""))
 
     if result.error:
         print(f"  Error: {shown(result.error)}")
@@ -214,6 +215,16 @@ def _print_domains(results, indent: str = "  ") -> None:
             )
 
 
+def _scan_exit(results, args, metadata=None) -> int:
+    """Strict coverage is independent of risk filtering, and read errors still win."""
+    code = decide(results, [], FAIL_ON[getattr(args, "fail_on", "high")])
+    if code or not getattr(args, "strict", False):
+        return code
+    if metadata and (metadata.get("unscanned") or metadata.get("skipped")):
+        return 1
+    return int(any(r.unscanned_members or not r.scan_complete for r in results))
+
+
 def _emit_batch(report, args, source: str | None = None) -> int:
     """Render a batch report and return its exit code; ``source`` is a GitHub URL note."""
     list_domains = getattr(args, "list_domains", False)
@@ -227,6 +238,7 @@ def _emit_batch(report, args, source: str | None = None) -> int:
             "errors": report.error_count,
             "flag_rate": report.flag_rate,
             "unscanned": report.metadata.get("unscanned") or [],
+            "unscanned_reasons": report.metadata.get("unscanned_reasons") or {},
             "results": [
                 {
                     "skill": r.skill_name,
@@ -276,7 +288,7 @@ def _emit_batch(report, args, source: str | None = None) -> int:
         if list_domains:
             _print_domains(report.results)
             print()
-    return decide(report.results, [], FAIL_ON[getattr(args, "fail_on", "high")])
+    return _scan_exit(report.results, args, report.metadata)
 
 
 def _emit_installed(installed, args) -> int:
@@ -303,6 +315,7 @@ def _emit_installed(installed, args) -> int:
             "errors": report.error_count,
             "flag_rate": report.flag_rate,
             "unscanned": report.metadata.get("unscanned") or [],
+            "unscanned_reasons": report.metadata.get("unscanned_reasons") or {},
             "skipped": report.metadata.get("skipped") or [],
             "results": [
                 {
@@ -346,7 +359,7 @@ def _emit_installed(installed, args) -> int:
             _print_domains(report.results)
             print()
 
-    return decide(report.results, [], FAIL_ON[getattr(args, "fail_on", "high")])
+    return _scan_exit(report.results, args, report.metadata)
 
 
 def _emit_single(results, args, source: str | None = None) -> int:
@@ -361,7 +374,14 @@ def _emit_single(results, args, source: str | None = None) -> int:
             "risk_score": results[0].risk_score,
             **({"error": results[0].error} if results[0].error else {}),
             **({"scan_warning": results[0].scan_warning} if not results[0].scan_complete else {}),
-            **({"unscanned": results[0].unscanned_members} if results[0].unscanned_members else {}),
+            **(
+                {
+                    "unscanned": results[0].unscanned_members,
+                    "unscanned_reasons": results[0].unscanned_reasons,
+                }
+                if results[0].unscanned_members
+                else {}
+            ),
             "findings": [
                 {
                     "id": f.rule_id,
@@ -390,6 +410,7 @@ def _emit_single(results, args, source: str | None = None) -> int:
         if results[0].unscanned_members:
             properties = log["runs"][0].setdefault("properties", {})
             properties["unscanned"] = results[0].unscanned_members
+            properties["unscanned_reasons"] = results[0].unscanned_reasons
         if source:
             log["runs"][0].setdefault("properties", {})["source"] = source
         print(json.dumps(log, indent=2))
@@ -407,7 +428,7 @@ def _emit_single(results, args, source: str | None = None) -> int:
         if list_domains:
             _print_domains(results)
             print()
-    return decide(results, [], FAIL_ON[getattr(args, "fail_on", "high")])
+    return _scan_exit(results, args)
 
 
 def _directory_scan_options(args) -> dict:
@@ -428,6 +449,7 @@ def _directory_scan_options(args) -> dict:
 def cmd_scan(args) -> int:
     from skillshield import SkillScanner
     from skillshield.rules import Severity
+    from skillshield.scanner import _matches_exclude
 
     sev_map = {
         "critical": Severity.CRITICAL,
@@ -479,25 +501,38 @@ def cmd_scan(args) -> int:
         try:
             with fetch_github(target) as dl:
                 source = f"{target}{' (commit ' + dl.commit + ')' if dl.commit else ''}"
-                if dl.skipped_links:
+                options = _directory_scan_options(args)
+                links = [
+                    link
+                    for link in dl.skipped_links
+                    if (options["recursive"] or "/" not in link)
+                    and not _matches_exclude(
+                        dl.scan_dir / link, dl.scan_dir, options["exclude"] or ()
+                    )
+                ]
+                if links:
                     from skillshield.rules import _escape_control_characters as escaped
 
                     # On stderr, so JSON and SARIF on stdout stay valid. Link names come from
                     # the repository, so control characters in them are shown escaped.
-                    shown = ", ".join(escaped(link) for link in dl.skipped_links[:10])
-                    more = len(dl.skipped_links) - 10
+                    shown = ", ".join(escaped(link) for link in links[:10])
+                    more = len(links) - 10
                     sys.stderr.write(
-                        f"Note: skipped {len(dl.skipped_links)} symbolic link(s) in the "
+                        f"Note: skipped {len(links)} symbolic link(s) in the "
                         f"archive, which were not scanned: {shown}"
                         + (f" and {more} more" if more > 0 else "")
                         + "\n"
                     )
                 if dl.scan_dir.is_dir():
-                    return _emit_batch(
-                        scanner.scan_directory(dl.scan_dir, **_directory_scan_options(args)),
-                        args,
-                        source,
+                    report = scanner.scan_directory(
+                        dl.scan_dir, _executable_paths=dl.executable_paths, **options
                     )
+                    if links:
+                        report.metadata.setdefault("unscanned", []).extend(links)
+                        report.metadata.setdefault("unscanned_reasons", {}).update(
+                            dict.fromkeys(links, "symbolic link")
+                        )
+                    return _emit_batch(report, args, source)
                 return _emit_single([scanner.scan_file(dl.scan_dir)], args, source)
         except DownloadError as exc:
             print(f"Error: {exc}")
@@ -565,6 +600,7 @@ def _scan_many(targets: list[str], scanner, args) -> int:
     if isinstance(ignore, int):
         return ignore
     results, unscanned = [], []
+    reasons = {}
     scanned: list[tuple[SkillScanResult, Path]] = []
     for target in targets:
         path = Path(target)
@@ -575,10 +611,18 @@ def _scan_many(targets: list[str], scanner, args) -> int:
                 result.skill_name = str(full)
                 scanned.append((result, full))
             unscanned += [str(path / u) for u in report.metadata.get("unscanned") or []]
+            reasons.update(
+                (str(path / name), reason)
+                for name, reason in report.metadata.get("unscanned_reasons", {}).items()
+            )
         else:
             result = scanner.scan_file(path)
             result.skill_name = target
             unscanned += [str(path.parent / member) for member in result.unscanned_members]
+            reasons.update(
+                (str(path.parent / name), reason)
+                for name, reason in result.unscanned_reasons.items()
+            )
             scanned.append((result, path))
     # Tool names are compared across every path given, not only within one folder.
     if len(targets) > 1:
@@ -589,7 +633,8 @@ def _scan_many(targets: list[str], scanner, args) -> int:
         results.append(result)
     if ignore is not None:
         args.ignore_name = ignore.path.name
-    code = _emit_batch(BatchScanReport(results=results, metadata={"unscanned": unscanned}), args)
+    metadata = {"unscanned": unscanned, "unscanned_reasons": reasons}
+    code = _emit_batch(BatchScanReport(results=results, metadata=metadata), args)
     if ignore is not None:
         _warn_stale(ignore)
     return code
@@ -1011,6 +1056,12 @@ Examples:
         "--installed",
         action="store_true",
         help="Scan skill folders already installed for common coding agents",
+    )
+    p_scan.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit 1 if any file or archive member was skipped or only partly checked, "
+        "even with --fail-on none. Read errors still exit 2.",
     )
     p_scan.add_argument("--format", choices=["text", "json", "sarif"], default="text")
     p_scan.add_argument(

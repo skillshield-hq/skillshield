@@ -2,6 +2,7 @@
 
 import json
 import os
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -114,17 +115,48 @@ def test_sarif_lists_every_file_the_scan_skipped(tmp_path):
     (tmp_path / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
     (tmp_path / ".venv" / "notes.md").write_text(RISKY, encoding="utf-8")
     sarif = tmp_path / "out.sarif"
-    ci.run(_env(tmp_path, paths=".", sarif_file=str(sarif)))
-    props = json.loads(sarif.read_text())["runs"][0]["properties"]
+    assert ci.run(_env(tmp_path, paths=".", sarif_file=str(sarif))) == 1
+    run = json.loads(sarif.read_text())["runs"][0]
+    assert [result["ruleId"] for result in run["results"]] == ["SG-045"]
+    props = run["properties"]
     assert sorted(props["unscanned"]) == [
         ".git/notes.md",
         ".venv/notes.md",
         ".venv/pyvenv.cfg",
         "helper.bin",
     ]
+    assert sorted(props["unscanned_reasons"]) == sorted(props["unscanned"])
+    assert all(props["unscanned_reasons"].values())
     summary = (tmp_path / "summary.md").read_text()
     assert "| Unscanned files | 4 |" in summary
     assert "`scripts/setup.ps1`" not in summary
+
+
+def test_skipped_images_and_archive_members_have_reasons_without_high_risk(tmp_path):
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "diagram.png").write_bytes(b"")
+    with zipfile.ZipFile(skill / "icons.zip", "w") as archive:
+        archive.writestr("icon.png", b"")
+    sarif = tmp_path / "out.sarif"
+    assert ci.run(_env(tmp_path, paths="skill", sarif_file=str(sarif))) == 0
+    run = json.loads(sarif.read_text())["runs"][0]
+    assert not run["results"]
+    reasons = run["properties"]["unscanned_reasons"]
+    assert sorted(reasons) == ["skill/diagram.png", "skill/icons.zip!icon.png"]
+    assert all(reasons.values())
+
+
+def test_overlapping_targets_do_not_repeat_an_unscanned_finding(tmp_path):
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "helper.dll").write_bytes(b"")
+    results, missing, skipped = ci._scan_paths([".", "skill"], tmp_path)
+    assert not missing
+    assert skipped == ["skill/helper.dll"]
+    assert [r.skill_name for r in results] == ["skill/helper.dll"]
+    assert results[0].risk_level == "HIGH"
+    assert [f.rule_id for f in results[0].findings] == ["SG-045"]
 
 
 def test_a_file_scanned_by_a_later_input_is_not_listed_as_skipped(tmp_path):
@@ -202,7 +234,11 @@ def test_a_symlinked_directory_reports_submitted_paths(tmp_path):
         pytest.skip("symlinks are not available")
     results, missing, skipped = ci._scan_paths([str(current)], tmp_path)
     assert missing == []
-    assert [r.skill_name for r in results] == ["skills/current/SKILL.md"]
+    assert [r.skill_name for r in results] == [
+        "skills/current/SKILL.md",
+        "skills/current/helper.bin",
+    ]
+    assert [f.rule_id for f in results[1].findings] == ["SG-045"]
     assert skipped == ["skills/current/helper.bin"]
 
 
