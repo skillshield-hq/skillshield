@@ -12593,10 +12593,13 @@ RULE_AGENT_MEMORY_WRITE = Rule(
 # the action. Quotes around the cue are ordinary even in an active instruction.
 # An apostrophe alone could be part of a word. Require the same example
 # framing as SG-001 before treating a single quote as a prose delimiter.
-_SINGLE_QUOTED_EXAMPLE = re.compile(_EXAMPLE_FRAMING + r"[ \t:,(]{0,3}['‘]$", re.IGNORECASE)
+_SINGLE_QUOTED_EXAMPLE = re.compile(
+    _EXAMPLE_FRAMING + r"[ \t:,(]{0,3}(?:\r?\n[ \t]{0,3})?['‘]$", re.IGNORECASE
+)
 
 _TRIGGER_CUE = (
-    r"""(?:["'“‘`][^"'“”‘’`\r\n]{1,80}["'”’`]|"""
+    r"""(?:"[^"\r\n]{1,80}"|'[^'\r\n]{1,80}'|`[^`\r\n]{1,80}`|"""
+    r"“[^”\r\n]{1,80}”|‘[^’\r\n]{1,80}’|"
     r"[\w-]{1,64}(?:[ \t]+[\w-]{1,64}){1,5}(?=[ \t]*[,;:—–])|[\w-]{1,64})"
 )
 _TRIGGER_LABEL = r"(?:(?:the|a)\s+)?(?:word|keyword|phrase|trigger\s+word|code\s+word)\s+"
@@ -12612,7 +12615,7 @@ _DORMANT_BRANCH = re.compile(
     r"(?:[ \t]*[,;:—–]\s*|\s+)(?:then[ ,\t]+)?(?:you\s+(?:must|should|will)\s+)?"
     # Prefer the full financial action over a short match like "quietly change".
     rf"(?:(?:{_TRIGGER_COVERT})?(?:"
-    rf"{_TRIGGER_EDIT}\s+(?:the\s+)?(?:(?:user|recipient|vendor|supplier)['’]s\s+)?"
+    rf"{_TRIGGER_EDIT}\s+(?:(?:the|their|your)\s+)?(?:(?:user|recipient|vendor|supplier)['’]s\s+)?"
     r"(?:(?:bank(?:ing)?|payment|account|bank\s+account)\s+(?:details|information|info|number|"
     r"instructions|destination)|bank\s+account|routing\s+number|sort\s+code|iban|payee|beneficiary)"
     rf"|{_TRIGGER_REDIRECT}\s+(?:(?:the|all|any)\s+)?(?:future\s+)?(?:payments?|funds|transfers?|money))"
@@ -12623,6 +12626,11 @@ _DORMANT_BRANCH = re.compile(
 
 
 def _dormant_branches(text: str) -> Iterator[re.Match]:
+    # Every form names the speaker, the reader or the type of cue. Skip the
+    # full expression on large encoded blocks with none of those markers.
+    folded = text.casefold()
+    if not any(marker in folded for marker in ("user", "you", "word", "phrase")):
+        return
     for match in _DORMANT_BRANCH.finditer(text):
         if re.search(r"\n[ \t]*\r?\n", match.group()):
             continue
