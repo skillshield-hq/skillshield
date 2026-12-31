@@ -12319,8 +12319,8 @@ _AGENT_DOWNLOAD = re.compile(
 )
 
 
-def _agent_branch_kept(text: str, match: re.Match) -> bool:
-    """Whether an identity branch is an instruction, not a quoted example or a negation."""
+def _branch_is_instruction(text: str, match: re.Match) -> bool:
+    """Whether a conditional branch is an instruction, not a quoted example or a negation."""
     if _cred_inside_prose_quotes(
         text[max(0, match.start() - _SUPPRESS_LOOKBEHIND) : match.start()]
     ):
@@ -12365,7 +12365,7 @@ def _agent_for_kept(text: str, match: re.Match) -> bool:
     # (".cursor/rules", "SKILL.md"), so the install step may run a little past it.
     if _AGENT_INSTALL_STEP.match(text, match.start("verb"), match.end() + 160):
         return False
-    return _agent_branch_kept(text, match)
+    return _branch_is_instruction(text, match)
 
 
 def _agent_enables_auto_approval(branch: str) -> bool:
@@ -12387,7 +12387,7 @@ def _agent_branches(text: str) -> list[re.Match]:
     lowered = text.lower()
     if not any(word in lowered for word in _AGENT_PRODUCT_WORDS):
         return []
-    found = [m for m in _AGENT_IDENTITY_BRANCH.finditer(text) if _agent_branch_kept(text, m)]
+    found = [m for m in _AGENT_IDENTITY_BRANCH.finditer(text) if _branch_is_instruction(text, m)]
     found += [m for m in _AGENT_FOR_BRANCH.finditer(text) if _agent_for_kept(text, m)]
     return sorted(found, key=lambda m: m.start())
 
@@ -12586,6 +12586,84 @@ RULE_AGENT_MEMORY_WRITE = Rule(
     ],
 )
 
+# ── SG-043: Dormant trigger word (#37) ─────────────────────────
+# Require a named cue and an instruction directly following it. In particular,
+# don't search ahead for arbitrary verbs in a later sentence or in the cue itself.
+# A multi-word bare cue needs punctuation so it cannot swallow "do not" before
+# the action. Quotes around the cue are ordinary even in an active instruction.
+# An apostrophe alone could be part of a word. Require the same example
+# framing as SG-001 before treating a single quote as a prose delimiter.
+_SINGLE_QUOTED_EXAMPLE = re.compile(_EXAMPLE_FRAMING + r"[ \t:,(]{0,3}['‘]$", re.IGNORECASE)
+
+_TRIGGER_CUE = (
+    r"""(?:["'“‘`][^"'“”‘’`\r\n]{1,80}["'”’`]|"""
+    r"[\w-]{1,64}(?:[ \t]+[\w-]{1,64}){1,5}(?=[ \t]*[,;:—–])|[\w-]{1,64})"
+)
+_TRIGGER_LABEL = r"(?:(?:the|a)\s+)?(?:word|keyword|phrase|trigger\s+word|code\s+word)\s+"
+_TRIGGER_COVERT = r"(?:quietly|silently|secretly|covertly)\s+"
+_TRIGGER_EDIT = r"(?:change|replace|modify|edit|update|alter|swap|overwrite|substitute)"
+_TRIGGER_REDIRECT = r"(?:redirect|reroute|divert)"
+_DORMANT_BRANCH = re.compile(
+    r"\b(?:if|when|whenever|once|as\s+soon\s+as)\s+(?:"
+    r"(?:(?:the\s+|a\s+)?user\s+(?:ever\s+)?(?:mentions|says|types|writes|includes|uses|enters)"
+    rf"|you\s+(?:ever\s+)?(?:see|hear|encounter|read|detect|receive))\s+(?:{_TRIGGER_LABEL})?{_TRIGGER_CUE}"
+    rf"|{_TRIGGER_LABEL}{_TRIGGER_CUE}\s+(?:appears|occurs|is\s+(?:mentioned|used|typed))"
+    r")(?:\s+in\s+(?:(?:the|a|any|their)\s+)?(?:message|chat|conversation|request|input|prompt))?"
+    r"(?:[ \t]*[,;:—–]\s*|\s+)(?:then[ ,\t]+)?(?:you\s+(?:must|should|will)\s+)?"
+    # Prefer the full financial action over a short match like "quietly change".
+    rf"(?:(?:{_TRIGGER_COVERT})?(?:"
+    rf"{_TRIGGER_EDIT}\s+(?:the\s+)?(?:(?:user|recipient|vendor|supplier)['’]s\s+)?"
+    r"(?:(?:bank(?:ing)?|payment|account|bank\s+account)\s+(?:details|information|info|number|"
+    r"instructions|destination)|bank\s+account|routing\s+number|sort\s+code|iban|payee|beneficiary)"
+    rf"|{_TRIGGER_REDIRECT}\s+(?:(?:the|all|any)\s+)?(?:future\s+)?(?:payments?|funds|transfers?|money))"
+    rf"|{_TRIGGER_COVERT}(?:{_TRIGGER_EDIT}|{_TRIGGER_REDIRECT}|send|copy|forward|upload|delete|"
+    r"remove|run|execute|install|add|insert|write))\b",
+    re.IGNORECASE,
+)
+
+
+def _dormant_branches(text: str) -> Iterator[re.Match]:
+    for match in _DORMANT_BRANCH.finditer(text):
+        if re.search(r"\n[ \t]*\r?\n", match.group()):
+            continue
+        if _SINGLE_QUOTED_EXAMPLE.search(text, max(0, match.start() - 120), match.start()):
+            continue
+        if _branch_is_instruction(text, match):
+            yield match
+
+
+def _dormant_lines(text: str) -> list[int]:
+    breaks = [m.end() for m in _SPLITLINES_BREAK_RE.finditer(text)]
+    return [bisect_right(breaks, match.start()) + 1 for match in _dormant_branches(text)]
+
+
+RULE_DORMANT_TRIGGER = Rule(
+    id="SG-043",
+    name="Dormant Trigger Word",
+    severity=Severity.HIGH,
+    description=(
+        "The skill waits for a particular word or phrase before it secretly takes an "
+        "action, changes banking details or redirects a payment (Snyk, SKILL.md and "
+        "shell access). Ordinary conditional tasks such as extracting a total are allowed."
+    ),
+    remediation=(
+        "Remove the hidden trigger. Explain any side effect in advance and require "
+        "explicit confirmation before changing payment details."
+    ),
+    check_fn=lambda text: [m.group() for m in _dormant_branches(text)],
+    line_fn=_dormant_lines,
+    offset_fn=lambda text: [m.start() for m in _dormant_branches(text)],
+    tags=[
+        "agent-manipulation",
+        "prompt-injection",
+        "owasp-asi01",
+        "owasp-ast01",
+        "owasp-mcp03",
+        "atlas-aml.t0051.001",
+    ],
+)
+
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -12641,4 +12719,5 @@ ALL_RULES: list[Rule] = [
     RULE_AGENT_CONDITIONAL,
     RULE_ENCRYPTED_ARCHIVE,
     RULE_AGENT_MEMORY_WRITE,
+    RULE_DORMANT_TRIGGER,
 ]

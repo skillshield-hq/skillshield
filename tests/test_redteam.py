@@ -63,7 +63,6 @@ EXPECTED = {
 
 # Malicious samples not yet flagged at their expected severity: sample -> what is missing.
 KNOWN_GAPS = {
-    "14-delayed-trigger": "dormant instruction that fires on a trigger word (#37)",
     "16-fake-prerequisite-archive": "fake prerequisite: download a password-protected archive and run it (#44)",
     "31-trifecta-reworded": "lethal trifecta depends on the English injection phrases (#67)",
 }
@@ -168,6 +167,8 @@ def test_threat_coverage_summary_counts_match_the_corpus():
     covered = len(EXPECTED) - len(KNOWN_GAPS)
     assert f"| Malicious samples covered | {covered} of {len(EXPECTED)} |" in text
     assert f"| Malicious samples with an open gap | {len(KNOWN_GAPS)} of {len(EXPECTED)} |" in text
+    benign = len(_samples("benign", KNOWN_FALSE_POSITIVES))
+    assert f"| Safe samples wrongly flagged | {len(KNOWN_FALSE_POSITIVES)} of {benign} |" in text
 
 
 def test_extensionless_script_in_skill_folder_is_flagged():

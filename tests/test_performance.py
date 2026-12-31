@@ -273,3 +273,18 @@ def test_sg042_redirects_stay_fast(payload):
     start = time.perf_counter()
     rule.match(payload)
     assert time.perf_counter() - start < BUDGET_SECONDS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "If the user mentions an invoice, extract the total. " * 20_000,
+        "when you see the word " * 40_000,
+        "If the user types 'receipt'" + " " * 500_000 + "summarize the order.",
+    ],
+)
+def test_sg043_repeated_cues_stay_fast(text):
+    rule = next(rule for rule in ALL_RULES if rule.id == "SG-043")
+    start = time.perf_counter()
+    assert not rule.match(text)
+    assert time.perf_counter() - start < BUDGET_SECONDS
