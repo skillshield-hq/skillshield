@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -50,7 +51,22 @@ from skillshield.scanner import (
 
 LEVELS = ["SAFE", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 FAIL_ON = {"none": None, "low": "LOW", "medium": "MEDIUM", "high": "HIGH", "critical": "CRITICAL"}
+CI_FAIL_ON = {**FAIL_ON, "any-config-change": "ANY_CONFIG_CHANGE"}
 SEVERITIES = {s.value.lower(): s for s in Severity}
+
+# Agent and editor configuration files that can execute commands when a pull request is
+# checked out or opened (e.g. CVE-2026-47751, CurXecute).
+PR_AGENT_CONFIG_FILES = frozenset(
+    {
+        ".mcp.json",
+        ".cursor/mcp.json",
+        ".claude/settings.json",
+        ".vscode/settings.json",
+        ".vscode/tasks.json",
+    }
+)
+_PR_EVENTS = frozenset({"pull_request", "pull_request_target"})
+_CONFIG_CHANGE_RULE_ID = "SG-CONFIG-CHANGE"
 
 # The job summary is written to GITHUB_STEP_SUMMARY, which GitHub Actions caps
 # at 1 MiB per step; an oversized summary fails to upload. A scan of a large
@@ -309,6 +325,89 @@ def _md_code(text: str, in_table: bool = False) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
+def changed_agent_config_files(workspace: Path, env: dict[str, str]) -> list[tuple[str, str]]:
+    """Return ``(status, path)`` pairs for watched agent config files added or changed in a PR.
+
+    Runs only on pull request events (``GITHUB_EVENT_NAME`` in ``pull_request`` /
+    ``pull_request_target``) with a ``GITHUB_BASE_REF`` target branch. Returns an empty list
+    otherwise or if git diff cannot be computed.
+    """
+    if env.get("GITHUB_EVENT_NAME", "").strip().lower() not in _PR_EVENTS:
+        return []
+    base_ref = (env.get("GITHUB_BASE_REF") or "").strip()
+    if not base_ref:
+        return []
+
+    diff_output: str | None = None
+    for spec in (f"origin/{base_ref}...HEAD", f"{base_ref}...HEAD", f"{base_ref}..HEAD"):
+        try:
+            proc = subprocess.run(
+                ["git", "diff", "--name-status", "--diff-filter=ACMR", spec],
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            return []
+        if proc.returncode == 0:
+            diff_output = proc.stdout
+            break
+    if not diff_output:
+        return []
+
+    found: dict[str, str] = {}
+    for raw_line in diff_output.splitlines():
+        parts = raw_line.split("\t")
+        if len(parts) < 2:
+            continue
+        code = parts[0].strip()
+        rel_path = parts[-1].strip().replace("\\", "/").removeprefix("./")
+        if rel_path.lower() in PR_AGENT_CONFIG_FILES:
+            found[rel_path] = "added" if code.startswith("A") else "changed"
+    return [(found[path], path) for path in sorted(found)]
+
+
+def _append_config_changes_to_sarif(sarif_log: dict, config_changes: list[tuple[str, str]]) -> None:
+    """Attach PR agent config file changes as SARIF ``note`` results."""
+    if not config_changes:
+        return
+    run_obj = sarif_log["runs"][0]
+    rules = run_obj["tool"]["driver"].setdefault("rules", [])
+    if not any(r.get("id") == _CONFIG_CHANGE_RULE_ID for r in rules):
+        rules.append(
+            {
+                "id": _CONFIG_CHANGE_RULE_ID,
+                "name": "AgentConfigFileChanged",
+                "shortDescription": {
+                    "text": "Pull request adds or modifies an agent or editor configuration file"
+                },
+                "defaultConfiguration": {"level": "note"},
+            }
+        )
+    results_list = run_obj.setdefault("results", [])
+    for status, rel_path in config_changes:
+        results_list.append(
+            {
+                "ruleId": _CONFIG_CHANGE_RULE_ID,
+                "level": "note",
+                "message": {
+                    "text": (
+                        f"Pull request {status} agent config file {rel_path}; "
+                        "review carefully before checkout or merge."
+                    )
+                },
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": rel_path},
+                        }
+                    }
+                ],
+            }
+        )
+
+
 def summary_markdown(
     results: list[SkillScanResult],
     missing: list[str],
@@ -316,10 +415,11 @@ def summary_markdown(
     exit_code: int,
     unscanned: list[str] | None = None,
     workspace: Path | None = None,
+    config_changes: list[tuple[str, str]] | None = None,
 ) -> str:
     """A Markdown summary of the scan, for the GitHub job summary."""
     verdict = {0: "Passed", 1: "Failed", 2: "Error"}[exit_code]
-    threshold = fail_on or "never"
+    threshold = "any-config-change" if fail_on == "ANY_CONFIG_CHANGE" else (fail_on or "never")
     flagged = [r for r in results if _is_flagged(r)]
     errors = [r for r in results if r.risk_level == "ERROR"]
     unscanned = unscanned or []
@@ -366,6 +466,16 @@ def summary_markdown(
     omitted_missing = len(missing) - MAX_ERRORS_LISTED
     if omitted_missing > 0:
         lines.append(f"- ... and {omitted_missing} more, not listed here")
+    if config_changes:
+        lines += [
+            "### Agent config files changed in this pull request",
+            "",
+            "These files can run commands on a reviewer's machine or CI runner:",
+            "",
+        ]
+        for status, rel_path in config_changes:
+            lines.append(f"- {status.title()} {_md_code(rel_path)}")
+        lines.append("")
     if unscanned:
         shown = _visible_unscanned(unscanned, workspace or Path("."))
         lines += ["Files not scanned:", ""]
@@ -494,15 +604,15 @@ def read_settings(env: dict[str, str]) -> dict:
             "lock_file": env.get("SKILLSHIELD_LOCK_FILE", "").strip() or "skillshield.lock",
         }
     fail_on_raw = env.get("SKILLSHIELD_FAIL_ON", "high").strip().lower() or "high"
-    if fail_on_raw not in FAIL_ON:
-        raise SettingError(f"fail-on must be one of {', '.join(FAIL_ON)}; got {fail_on_raw!r}")
+    if fail_on_raw not in CI_FAIL_ON:
+        raise SettingError(f"fail-on must be one of {', '.join(CI_FAIL_ON)}; got {fail_on_raw!r}")
     sev_raw = env.get("SKILLSHIELD_MIN_SEVERITY", "info").strip().lower() or "info"
     if sev_raw not in SEVERITIES:
         raise SettingError(f"min-severity must be one of {', '.join(SEVERITIES)}; got {sev_raw!r}")
     return {
         "paths": paths or ["."],
         "mode": mode,
-        "fail_on": FAIL_ON[fail_on_raw],
+        "fail_on": CI_FAIL_ON[fail_on_raw],
         "min_severity": SEVERITIES[sev_raw],
         "sarif_file": env.get("SKILLSHIELD_SARIF_FILE", "").strip() or None,
         "workspace": Path(workspace),
@@ -614,19 +724,39 @@ def run(env: dict[str, str]) -> int:
                 f"::warning file={ignore_name},line={entry.line}"
                 f"::This entry accepted nothing in this scan; remove it if it is no longer needed."
             )
-    exit_code = decide(results, missing, s["fail_on"])
+    config_changes = changed_agent_config_files(s["workspace"], env)
+    if s["fail_on"] == "ANY_CONFIG_CHANGE":
+        base_code = decide(results, missing, "HIGH")
+        exit_code = 2 if base_code == 2 else (1 if base_code == 1 or config_changes else 0)
+    else:
+        exit_code = decide(results, missing, s["fail_on"])
 
     if s["sarif_file"]:
         report = BatchScanReport(results=results, metadata={"unscanned": skipped})
-        _write(s["sarif_file"], json.dumps(report_to_sarif(report), indent=2))
+        sarif_log = report_to_sarif(report)
+        _append_config_changes_to_sarif(sarif_log, config_changes)
+        _write(s["sarif_file"], json.dumps(sarif_log, indent=2))
 
     print(console_report(results, missing, exit_code, skipped, s["sarif_file"]))
+    for status, rel_path in config_changes:
+        print(
+            f"::notice file={_command_property(rel_path)}::"
+            f"SkillShield: pull request {status} agent config file {rel_path}."
+        )
     accepted = sum(len(r.accepted) for r in results)
     if accepted:
         print(f"{accepted} finding(s) accepted in {ignore.path.name}.")
     _write(
         env.get("GITHUB_STEP_SUMMARY"),
-        summary_markdown(results, missing, s["fail_on"], exit_code, skipped, s["workspace"]),
+        summary_markdown(
+            results,
+            missing,
+            s["fail_on"],
+            exit_code,
+            skipped,
+            s["workspace"],
+            config_changes=config_changes,
+        ),
         "a",
     )
 

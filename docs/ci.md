@@ -34,7 +34,7 @@ With the default `fail-on: high`, the step fails when any file is HIGH or CRITIC
 | `mode` | `scan` | Scan for findings or use `verify` to compare each path with a saved lock. |
 | `lock-file` | `skillshield.lock` | Lock file for verification, relative to the workspace unless absolute. |
 | `path` | `.` | Files or directories to scan or verify, one per line. Directories are scanned recursively; `.git` and `node_modules` are skipped, and a virtual environment with `pyvenv.cfg` is skipped for text files. Compiled Python is scanned wherever it sits. |
-| `fail-on` | `high` | Fail at this level or above: `critical`, `high`, `medium`, `low` or `none`. |
+| `fail-on` | `high` | Fail at this level or above: `critical`, `high`, `medium`, `low`, `none`, or `any-config-change`. |
 | `min-severity` | `info` | Ignore findings below this severity. |
 | `sarif-file` | a temporary file | Where to write the SARIF report. |
 | `ignore-file` | `.skillshield-ignore` in the repository root, if there is one | Findings accepted after review, each with a reason. See [Accepting a reviewed finding](../README.md#accepting-a-reviewed-finding). |
@@ -53,6 +53,8 @@ With the default `fail-on: high`, the step fails when any file is HIGH or CRITIC
 In `verify` mode the step checks the same paths as `skillshield verify`. Any change fails the step, even a risk level change with no file changes. The summary lists up to 50 skills and 50 files in total. Overlapping paths count each skill once. Skills that fetch their instructions at run time, which no lock can cover, are named in the summary on every run without failing the step. A missing or invalid lock or a path that cannot be verified fails the step without setting the change outputs. Scan thresholds, ignore files, scan outputs and SARIF apply only to `scan`.
 
 In scan mode the step exits with an error, whatever `fail-on` is set to, when a path does not exist or a file cannot be read. The action runs on Linux, macOS and Windows runners, and needs Python 3.10 or later, which GitHub-hosted runners already have.
+
+On pull requests (`pull_request` and `pull_request_target`), the Action also inspects the diff against `GITHUB_BASE_REF` for additions or edits to agent and editor config files (`.mcp.json`, `.cursor/mcp.json`, `.claude/settings.json`, `.vscode/settings.json`, and `.vscode/tasks.json`). Any added or changed file is listed in the job summary and emitted as a SARIF `note` (`SG-CONFIG-CHANGE`). By default (`fail-on: high`), config-only changes are reported without failing the step; set `fail-on: any-config-change` to fail the step whenever a pull request adds or modifies one of these files (in addition to HIGH or CRITICAL findings).
 
 ## Show findings in GitHub code scanning
 

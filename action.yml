@@ -19,7 +19,7 @@ inputs:
     required: false
     default: "."
   fail-on:
-    description: Fail the step when any file is at this risk level or above. One of critical, high, medium, low or none.
+    description: Fail the step when any file is at this risk level or above. One of critical, high, medium, low, none, or any-config-change (fail on PR changes to agent/editor config files as well as HIGH+ findings).
     required: false
     default: high
   min-severity:
