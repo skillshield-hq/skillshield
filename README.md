@@ -89,6 +89,7 @@ To check skills before each commit, add the [pre-commit hook](docs/ci.md#pre-com
   rev: v1.5.0
   hooks:
     - id: skillshield
+    - id: skillshield-verify-staged   # optional: check staged edits against skillshield.lock
 ```
 
 A scan exits 1 when a file is HIGH or CRITICAL, so it can fail a build as it is. In a workflow, use the GitHub Action:

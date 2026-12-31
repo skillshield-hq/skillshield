@@ -114,6 +114,18 @@ The hook checks `SKILL.md` files anywhere, agent rule files (`.cursorrules`, `.w
 
 `skillshield scan` takes any number of files and folders, so the hook reports on all of them at once. `--ignore-file` applies here as it does to a scan you run yourself (see [Accepting a reviewed finding](../README.md#accepting-a-reviewed-finding)).
 
+To compare only staged edits to skills, `CLAUDE.md`, `AGENTS.md` and memory files against `skillshield.lock` (reporting only new findings and new script capabilities), use the `skillshield-verify-staged` hook:
+
+```yaml
+repos:
+  - repo: https://github.com/skillshield-hq/skillshield
+    rev: v1.5.0
+    hooks:
+      - id: skillshield-verify-staged
+```
+
+You can also run `skillshield verify --staged` directly from the command line. Commits that touch no agent files exit 0.
+
 ## Other CI systems
 
 The same scan runs anywhere with Python 3.10 or later:

@@ -9,3 +9,12 @@
   # Skill files anywhere, agent rule files, and every file in the folders agents load
   # skills and rules from. Narrow or widen it with `files:` in your own config.
   files: '(^|/)(SKILL\.md|\.cursorrules|\.windsurfrules|\.roorules|\.rules)$|(^|/)(skills|\.claude|\.cursor|\.clinerules|\.roo|\.agents|\.codex|\.gemini)/'
+
+- id: skillshield-verify-staged
+  name: SkillShield Verify Staged
+  description: Compare staged changes to skills, CLAUDE.md, AGENTS.md and memory files against skillshield.lock and report new findings and new capabilities.
+  entry: skillshield verify --staged
+  language: python
+  pass_filenames: false
+  types: [text]
+  files: '(^|/)(SKILL\.md|CLAUDE\.md|AGENTS\.md|GEMINI\.md|MEMORY\.md|copilot-instructions\.md|\.cursorrules|\.windsurfrules|\.roorules|\.rules)$|(^|/)(skills|memory|\.claude|\.cursor|\.clinerules|\.roo|\.agents|\.codex|\.gemini|\.github/instructions)/'

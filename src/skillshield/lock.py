@@ -8,12 +8,15 @@ import os
 import re
 import secrets
 import stat
+import subprocess
+import tempfile
 from bisect import bisect_left
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from skillshield import __version__
 from skillshield.archives import is_archive, is_office_text, office_text, read_archive_file
+from skillshield.capabilities import script_capabilities
 from skillshield.ci import _is_scanned, highest_level
 from skillshield.frontmatter import declared_tools, parse_frontmatter
 from skillshield.ignore import _FINGERPRINT_RE, IgnoreFile, finding_fingerprint
@@ -978,3 +981,261 @@ def verify(
         "locked": locked.get("skillshield_version"),
     }
     return report
+
+
+_STAGED_AGENT_NAMES = frozenset(
+    {
+        "skill.md",
+        "claude.md",
+        "agents.md",
+        "gemini.md",
+        "memory.md",
+        "copilot-instructions.md",
+        ".cursorrules",
+        ".windsurfrules",
+        ".roorules",
+        ".rules",
+    }
+)
+_STAGED_AGENT_DIRS = frozenset(
+    {
+        "skills",
+        "memory",
+        ".claude",
+        ".cursor",
+        ".clinerules",
+        ".roo",
+        ".agents",
+        ".codex",
+        ".gemini",
+    }
+)
+_HIGH_STAGED_CAPABILITIES = frozenset({"network", "secrets", "environment", "persistence"})
+
+
+def _is_staged_agent_file(rel_posix: str) -> bool:
+    """Whether a repository-relative POSIX path is a skill, rule or memory file."""
+    parts = PurePosixPath(rel_posix).parts
+    if not parts:
+        return False
+    if parts[-1].lower() in _STAGED_AGENT_NAMES:
+        return True
+    if any(part.lower() in _STAGED_AGENT_DIRS for part in parts[:-1]):
+        return True
+    lowered = tuple(part.lower() for part in parts[:-1])
+    return len(lowered) >= 2 and lowered[0] == ".github" and lowered[1] == "instructions"
+
+
+def _git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=repo_dir,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise LockError(f"could not run git: {exc}") from exc
+
+
+def _git_repo_root(start: Path) -> Path:
+    cwd = start if start.is_dir() else start.parent
+    proc = _git(cwd, "rev-parse", "--show-toplevel")
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise LockError(f"{start} is not inside a git repository: {detail}")
+    return Path(proc.stdout.decode("utf-8", errors="replace").strip())
+
+
+def _git_staged_paths(repo_root: Path) -> list[str]:
+    proc = _git(repo_root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise LockError(f"could not list staged files: {detail}")
+    raw = proc.stdout.decode("utf-8", errors="surrogateescape")
+    return [entry for entry in raw.split("\0") if entry]
+
+
+def _git_blob(repo_root: Path, spec: str) -> bytes | None:
+    proc = _git(repo_root, "show", spec)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _match_locked_skill(
+    abs_path: str, locked_paths: dict[str, str]
+) -> tuple[str | None, str | None]:
+    """Return ``(skill_key, rel_posix)`` for the deepest locked skill containing ``abs_path``."""
+    best_key: str | None = None
+    best_len = -1
+    for key, skill_dir in locked_paths.items():
+        if _is_within(abs_path, skill_dir) and len(skill_dir) > best_len:
+            best_key = key
+            best_len = len(skill_dir)
+    if best_key is None:
+        return None, None
+    rel = Path(os.path.relpath(abs_path, locked_paths[best_key])).as_posix()
+    return best_key, rel
+
+
+def _extract_capabilities(data: bytes, filename: str) -> set[str]:
+    text = decode_text(data)
+    return {cap.name for cap in script_capabilities(text, filename)}
+
+
+def verify_staged(
+    target: Path | None, lock_file: Path, *, ignore: IgnoreFile | None = None
+) -> dict:
+    """Compare git-staged changes to skills, CLAUDE.md, AGENTS.md and memory files
+    against ``lock_file``, reporting new findings and new script capabilities.
+
+    Only staged blobs from the git index are scanned, so unstaged working-tree edits
+    are ignored. When a commit touches no agent or locked files, returns an empty report.
+    """
+    base = Path(".") if target is None else target
+    if not base.exists():
+        raise LockError(f"{base} not found")
+    repo_root = _git_repo_root(base)
+    scope_abs = os.path.abspath(base)
+
+    locked: dict | None = None
+    locked_paths: dict[str, str] = {}
+    if lock_file.exists():
+        locked = read_lock(lock_file)
+        if "tools" in locked or "servers" in locked:
+            raise LockError(f"{lock_file} does not lock skills; --staged reads locked skills")
+        lock_dir = os.path.dirname(os.path.abspath(lock_file))
+        locked_paths = {
+            key: os.path.abspath(os.path.join(lock_dir, key)) for key in locked["skills"]
+        }
+
+    staged_all = _git_staged_paths(repo_root)
+    candidates: list[tuple[str, str, str | None, str | None]] = []
+    for rel_posix in sorted(staged_all):
+        abs_path = os.path.abspath(repo_root / Path(*PurePosixPath(rel_posix).parts))
+        if target is not None and not _is_within(abs_path, scope_abs):
+            continue
+        skill_key, rel_in_skill = _match_locked_skill(abs_path, locked_paths)
+        if skill_key is not None or _is_staged_agent_file(rel_posix):
+            candidates.append((rel_posix, abs_path, skill_key, rel_in_skill))
+
+    if not candidates:
+        return {
+            "new_capabilities": [],
+            "new_findings": [],
+            "staged_files": [],
+            "skillshield_version": {
+                "current": __version__,
+                "locked": locked.get("skillshield_version") if locked else None,
+            },
+            "unlockable": [],
+        }
+
+    if locked is None:
+        # Raises LockError with the standard "not found; run skillshield lock first" message.
+        locked = read_lock(lock_file)
+
+    scanner = SkillScanner()
+    new_findings: list[dict] = []
+    new_capabilities: list[dict] = []
+    unlockable: list[dict] = []
+    staged_files: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="skillshield-staged-") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        for rel_posix, abs_path, skill_key, rel_in_skill in candidates:
+            blob = _git_blob(repo_root, f":{rel_posix}")
+            if blob is None:
+                continue
+            staged_files.append(rel_posix)
+            staged_hash = f"sha256:{hashlib.sha256(blob).hexdigest()}"
+            previous = locked["skills"].get(skill_key, {}) if skill_key is not None else {}
+            if (
+                rel_in_skill is not None
+                and previous.get("files", {}).get(rel_in_skill) == staged_hash
+            ):
+                continue
+
+            parts = PurePosixPath(rel_posix).parts
+            tmp_file = tmp_root.joinpath(*parts)
+            tmp_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file.write_bytes(blob)
+
+            display_skill = (
+                skill_key
+                if skill_key is not None
+                else (PurePosixPath(rel_posix).parent.as_posix() or ".")
+            )
+            display_file = (
+                rel_in_skill if rel_in_skill is not None else PurePosixPath(rel_posix).name
+            )
+
+            result = scanner.scan_file(tmp_file)
+            if result.risk_level == "ERROR":
+                raise LockError(f"could not scan staged {rel_posix}")
+
+            fetches = _runtime_fetches(tmp_file.parent, {tmp_file.name: result})
+            if fetches:
+                for fetch in fetches:
+                    fetch["file"] = display_file
+                unlockable.append({"skill": display_skill, "fetches": fetches})
+
+            if ignore is not None:
+                try:
+                    ignore.apply(result, Path(abs_path))
+                except ValueError as exc:
+                    raise LockError(f"cannot apply {ignore.path} to {abs_path}: {exc}") from exc
+
+            known_fps = set(previous.get("findings", []))
+            for finding in result.findings:
+                fp = finding_fingerprint(finding, display_file)
+                if fp not in known_fps:
+                    new_findings.append(
+                        {
+                            "skill": display_skill,
+                            "file": display_file,
+                            "id": finding.rule_id,
+                            "name": finding.name,
+                            "severity": finding.severity.value,
+                            "fingerprint": fp,
+                            "snippets": finding.snippets[:3],
+                            "line_numbers": finding.line_numbers[:5],
+                        }
+                    )
+
+            staged_caps = _extract_capabilities(blob, tmp_file.name)
+            if staged_caps:
+                if "capabilities" in previous:
+                    known_caps = set(previous["capabilities"])
+                else:
+                    head_blob = _git_blob(repo_root, f"HEAD:{rel_posix}")
+                    known_caps = (
+                        _extract_capabilities(head_blob, tmp_file.name)
+                        if head_blob is not None
+                        else set()
+                    )
+                added_caps = sorted(staged_caps - known_caps)
+                if added_caps:
+                    severity = (
+                        "HIGH" if _HIGH_STAGED_CAPABILITIES.intersection(added_caps) else "MEDIUM"
+                    )
+                    new_capabilities.append(
+                        {
+                            "skill": display_skill,
+                            "file": display_file,
+                            "added": added_caps,
+                            "severity": severity,
+                        }
+                    )
+
+    return {
+        "new_capabilities": new_capabilities,
+        "new_findings": new_findings,
+        "staged_files": staged_files,
+        "skillshield_version": {
+            "current": __version__,
+            "locked": locked.get("skillshield_version"),
+        },
+        "unlockable": unlockable,
+    }

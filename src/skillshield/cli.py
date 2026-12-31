@@ -903,25 +903,53 @@ def _print_new_findings(findings: list[dict]) -> None:
         print(f"{path}  [{finding['id']}] {finding['severity']}  {finding['name']}")
 
 
+def _print_new_capabilities(capabilities: list[dict]) -> None:
+    for entry in capabilities:
+        path = _shown(
+            entry["file"] if entry["skill"] == "." else f"{entry['skill']}/{entry['file']}"
+        )
+        added = ", ".join(_shown(cap) for cap in entry["added"])
+        print(f"{path}  capabilities added: {added}  ({entry['severity']})")
+
+
 def cmd_verify(args) -> int:
-    from skillshield.lock import LockError, verify
+    from skillshield.lock import LockError, verify, verify_staged
 
     ignore = _load_ignore(args)
     if isinstance(ignore, int):
         return ignore
     try:
-        report = verify(Path(args.target), Path(args.lock), rescan=args.rescan, ignore=ignore)
+        if getattr(args, "staged", False):
+            target = Path(args.target) if args.target is not None else None
+            report = verify_staged(target, Path(args.lock), ignore=ignore)
+        else:
+            report = verify(Path(args.target), Path(args.lock), rescan=args.rescan, ignore=ignore)
     except (LockError, OSError) as exc:
         print(f"Error: {_shown(str(exc))}")
         return 2
     if args.format == "json":
         print(json.dumps(report, indent=2, sort_keys=True))
+    elif getattr(args, "staged", False):
+        if not report["staged_files"]:
+            print("No staged agent files to verify")
+        else:
+            _print_new_findings(report["new_findings"])
+            _print_new_capabilities(report["new_capabilities"])
+            _print_unlockable(report)
     elif args.rescan:
         _print_new_findings(report["new_findings"])
         _print_unlockable(report)
     else:
         _print_verify(report, args.lock)
         _print_unlockable(report)
+    if getattr(args, "staged", False):
+        threshold = FAIL_ON[args.fail_on or "high"]
+        if threshold is None:
+            return 0
+        failing = LEVELS[LEVELS.index(threshold) :]
+        has_finding = any(f["severity"].upper() in failing for f in report["new_findings"])
+        has_capability = any(c["severity"].upper() in failing for c in report["new_capabilities"])
+        return int(has_finding or has_capability)
     if args.rescan:
         threshold = FAIL_ON[args.fail_on or "high"]
         if threshold is None:
@@ -991,6 +1019,7 @@ Examples:
   skillshield lock ./skills/
   skillshield verify ./skills/
   skillshield verify ./skills/ --rescan --fail-on high
+  skillshield verify --staged
   cat SKILL.md | skillshield scan -
         """,
     )
@@ -1145,8 +1174,9 @@ Examples:
     )
     p_verify.add_argument(
         "target",
+        nargs="?",
         help="A skill directory, a directory of skills, a saved MCP tool listing or an MCP client "
-        "config",
+        "config (optional with --staged)",
     )
     p_verify.add_argument(
         "--lock",
@@ -1160,14 +1190,21 @@ Examples:
         help="Scan added and changed files and report only new findings",
     )
     p_verify.add_argument(
+        "--staged",
+        action="store_true",
+        help="Compare only git-staged changes to skills, CLAUDE.md, AGENTS.md and memory files "
+        "against the lock file and report new findings and new capabilities",
+    )
+    p_verify.add_argument(
         "--fail-on",
         choices=list(FAIL_ON),
-        help="With --rescan, exit 1 for new findings at this severity or above (default: high)",
+        help="With --rescan or --staged, exit 1 for new findings at this severity or above "
+        "(default: high)",
     )
     p_verify.add_argument(
         "--ignore-file",
         metavar="PATH",
-        help="With --rescan, accept findings listed in this trusted file",
+        help="With --rescan or --staged, accept findings listed in this trusted file",
     )
     p_verify.set_defaults(func=cmd_verify)
 
@@ -1178,12 +1215,13 @@ Examples:
 
     args = p.parse_args()
     _escape_unencodable_output()
-    if (
-        args.command == "verify"
-        and not args.rescan
-        and (args.fail_on is not None or args.ignore_file is not None)
-    ):
-        p_verify.error("--fail-on and --ignore-file require --rescan")
+    if args.command == "verify":
+        if not args.staged and args.target is None:
+            p_verify.error("a target path or --staged is required")
+        if not (args.rescan or args.staged) and (
+            args.fail_on is not None or args.ignore_file is not None
+        ):
+            p_verify.error("--fail-on and --ignore-file require --rescan or --staged")
     if args.command == "scan":
         if args.installed and args.target is not None:
             p_scan.error("cannot use --installed together with a target path")
