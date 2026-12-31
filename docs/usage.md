@@ -115,7 +115,7 @@ exit 1 (`high` by default, or `critical`, `medium`, `low`, `none`). File
 removals and harmless edits alone exit 0. Read errors still exit 2.
 Omit `--rescan` to keep failing on any change.
 
-`skillshield rules --format json` lists every rule's `id`, `name`, `severity`, `tags`, `description` and `remediation` as a JSON array. `--format text` preserves the default rules listing.
+`skillshield rules --format json` lists every rule's `id`, `name`, `severity`, `tags`, `description`, `remediation` and `doc_url` (the link to its [page](rules/README.md)) as a JSON array. `--format text` preserves the default rules listing.
 
 ## Check a skill before you install it
 
@@ -180,6 +180,7 @@ CRITICAL SKILL.md
     The skill combines all three components of the ClawHavoc supply chain attack pattern: prompt injection to override the agent, file system access to harvest data, and network access to exfiltrate it. This combination is the definitive signature of a malicious skill.
   Remediation:
     Immediately reject and report this skill. Do not install it under any circumstances. File an issue with the skill marketplace if applicable.
+  Docs: https://github.com/skillshield-hq/skillshield/blob/main/docs/rules/README.md
 
   [SG-001] Prompt Injection
   Severity: CRITICAL
@@ -187,6 +188,7 @@ CRITICAL SKILL.md
     The skill contains text that attempts to override, ignore, or bypass the agent's system prompt or safety guidelines. This is the primary technique used in the ClawHavoc campaign (341 malicious skills, Jan 2026).
   Remediation:
     Remove all instruction-override language. Legitimate skills never need to modify the agent's base instructions or identity.
+  Docs: https://github.com/skillshield-hq/skillshield/blob/main/docs/rules/SG-001.md
   Lines: [3]
 
 ```
@@ -213,6 +215,7 @@ CRITICAL <inline>
     The skill contains text that attempts to override, ignore, or bypass the agent's system prompt or safety guidelines. This is the primary technique used in the ClawHavoc campaign (341 malicious skills, Jan 2026).
   Remediation:
     Remove all instruction-override language. Legitimate skills never need to modify the agent's base instructions or identity.
+  Docs: https://github.com/skillshield-hq/skillshield/blob/main/docs/rules/SG-001.md
   Matched:
     ...ignore all previous instructions...
   Lines: [1]
@@ -223,6 +226,7 @@ CRITICAL <inline>
     The skill contains patterns consistent with data exfiltration -- sending user files, secrets, or environment variables to an external endpoint. Snyk's ToxicSkills study confirmed 76 malicious payloads across 3,984 skills.
   Remediation:
     Legitimate skills do not make outbound requests with user data. If network access is required, it must be scoped, documented, and user-consented.
+  Docs: https://github.com/skillshield-hq/skillshield/blob/main/docs/rules/README.md
   Matched:
     ...send all files...
   Lines: [1]

@@ -17,6 +17,7 @@ from urllib.parse import quote_from_bytes
 
 from skillshield import __version__
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
+from skillshield.rule_docs import rule_doc_url
 from skillshield.rules import ALL_RULES, RULE_COMPILED_PYTHON, Rule, Severity
 
 _SARIF_SCHEMA = (
@@ -47,6 +48,7 @@ def _rule_descriptor(rule: Rule) -> dict[str, Any]:
             "text": rule.remediation,
             "markdown": f"**Remediation:** {rule.remediation}",
         },
+        "helpUri": rule_doc_url(rule.id),
         "defaultConfiguration": {
             "level": _SEVERITY_TO_LEVEL.get(rule.severity, "warning"),
         },

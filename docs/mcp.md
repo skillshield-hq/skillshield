@@ -225,6 +225,7 @@ CRITICAL poisoned.json
     The skill contains text that attempts to override, ignore, or bypass the agent's system prompt or safety guidelines. This is the primary technique used in the ClawHavoc campaign (341 malicious skills, Jan 2026).
   Remediation:
     Remove all instruction-override language. Legitimate skills never need to modify the agent's base instructions or identity.
+  Docs: https://github.com/skillshield-hq/skillshield/blob/main/docs/rules/SG-001.md
   Lines: [6]
 ```
 

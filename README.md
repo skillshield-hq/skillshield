@@ -218,6 +218,7 @@ SG-001 to SG-013, SG-015 to SG-040 and SG-042 are text rules; SG-036 and SG-037 
 
 - [Using SkillShield](docs/usage.md): every command and option, GitHub URL scans, installed skills, exit codes and the Python API
 - [Rules and scoring](docs/rules.md): what each rule looks for, the OWASP mapping, how the risk score is worked out, and custom rules
+- [Rule pages](docs/rules/README.md): one page per rule, with examples and how to fix a finding
 - [Scanning MCP servers](docs/mcp.md): how a saved tool listing is read
 - [Output formats](docs/output.md): text, JSON and SARIF, field by field
 - [Running in CI](docs/ci.md): the GitHub Action, code scanning and other CI systems

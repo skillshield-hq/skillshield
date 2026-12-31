@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from skillshield import cli
+from skillshield.rule_docs import rule_doc_url
 from skillshield.rules import ALL_RULES
 
 
@@ -36,6 +37,7 @@ class TestRulesJson(unittest.TestCase):
                         "tags": rule.tags,
                         "description": rule.description,
                         "remediation": rule.remediation,
+                        "doc_url": rule_doc_url(rule.id),
                     },
                 )
 

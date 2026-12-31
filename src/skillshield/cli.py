@@ -129,6 +129,7 @@ def _color(text: str, level: str) -> str:
 
 
 def _print_result(result, verbose: bool = False, no_color: bool = False) -> None:
+    from skillshield.rule_docs import rule_doc_url
     from skillshield.rules import Severity
     from skillshield.rules import _escape_control_characters as shown
 
@@ -190,6 +191,7 @@ def _print_result(result, verbose: bool = False, no_color: bool = False) -> None
             print(f"  {color('Remediation:', 'DIM')}")
             for line in finding.rule.remediation.splitlines():
                 print(f"    {line.strip()}")
+            print(f"  {color('Docs:', 'DIM')} {rule_doc_url(finding.rule_id)}")
             if verbose and finding.snippets:
                 print(f"  {color('Matched:', 'DIM')}")
                 for snippet in finding.snippets[:3]:
@@ -932,6 +934,7 @@ def cmd_verify(args) -> int:
 
 
 def cmd_rules(args) -> None:
+    from skillshield.rule_docs import rule_doc_url
     from skillshield.rules import ALL_RULES
 
     if getattr(args, "format", "text") == "json":
@@ -945,6 +948,7 @@ def cmd_rules(args) -> None:
                         "tags": rule.tags,
                         "description": rule.description,
                         "remediation": rule.remediation,
+                        "doc_url": rule_doc_url(rule.id),
                     }
                     for rule in ALL_RULES
                 ],
@@ -958,6 +962,7 @@ def cmd_rules(args) -> None:
         tags = ", ".join(rule.tags) if rule.tags else ""
         print(f"  {rule.id}  [{rule.severity.value.upper()}]  {rule.name}")
         print(f"         Tags: {tags}")
+        print(f"         Docs: {rule_doc_url(rule.id)}")
     print()
 
 
