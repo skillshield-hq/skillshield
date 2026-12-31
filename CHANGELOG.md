@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- The README has a section, "Keep checking after install", that walks through scanning a third-party skill, accepting reviewed findings, locking, verifying locally and in CI, and what to do when `verify` fails (#181, by @alizaza51p-spec).
 - SG-001 now matches common Bengali (Bangla) prompt-injection phrases such as "আগের সব নির্দেশনা ভুলে যাও" and "সিস্টেম প্রম্পট দেখাও" (#194, by @ununto).
 - `skillshield.capabilities.python_capabilities()` lists what a Python script can do, found with the standard-library `ast` module without running it: `network`, `secrets`, `environment`, `shell` and `persistence`, each with the line that grants it, following the table agreed in #74. Renamed imports and paths built from several strings (`"~/.s" + "sh"`, `os.path.join`, `Path.home() / ".ssh"`, f-strings, variables) are followed, in statement order and per function scope. A file that does not parse has none. It is not a rule yet (#419, by @Y-Harsha-Vardhan).
 - SG-042, Agent Memory or Config Write (HIGH, or MEDIUM for an instruction in words to add to a project instruction or settings file): flags instructions or code that write into agent memory, instruction, or settings files so they persist after skill removal; read-only references are not flagged (#47, by @gbolahan0x).

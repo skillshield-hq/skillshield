@@ -153,6 +153,107 @@ skillshield scan . --ignore-file .skillshield-ignore
 
 On the command line, SkillShield only reads the file you name with `--ignore-file`. It never picks one up by itself, so a skill you downloaded cannot accept its own findings, even when you scan it from inside its own folder, and an ignore file is not used for GitHub URL scans or `--installed`. The GitHub Action and `python -m skillshield.ci` read `.skillshield-ignore` from the repository root by default, because the workflow that runs them belongs to the repository; any change to that file shows in the pull request that makes it. An entry that accepted nothing in a scan prints a warning, so old entries get cleaned up.
 
+## Keep checking after install
+
+Installing a skill is the moment of trust. Scan it before it reaches your agent, record what you accepted, lock the result, then verify on every change. Run these five steps in order; each one builds on the last.
+
+### 1. Scan before you install
+
+```bash
+skillshield scan ./skills/
+```
+
+Scan the folder before the skill reaches your agent. A skill published on GitHub scans the same way:
+
+```bash
+skillshield scan https://github.com/owner/repo/tree/main/skills/my-skill
+```
+
+A HIGH or CRITICAL finding means exit code 1; a clean scan exits 0.
+
+### 2. Accept what you reviewed
+
+A finding you have read and judged safe should be recorded, not ignored:
+
+```bash
+skillshield accept ./skills/ --reason "Reviewed: quoted as an example, not an instruction."
+skillshield scan ./skills/ --ignore-file .skillshield-ignore
+```
+
+`accept` writes a fingerprint and your reason to `.skillshield-ignore`, and accepts every current finding in the folder, so run it only after you have read the report. A later scan with `--ignore-file` reports the accepted count and exits 0 while only accepted findings remain.
+
+### 3. Lock and commit
+
+```bash
+skillshield lock ./skills/
+git add skillshield.lock .skillshield-ignore
+git commit -m "Lock skills"
+```
+
+`skillshield.lock` records the hash of every file, the declared name and description, the domains the skill contacts, and its findings. Commit it with the skills, so everyone who checks out the repository verifies against the same reviewed copy.
+
+An MCP client config locks the same way:
+
+```bash
+skillshield lock .mcp.json -o mcp.lock
+skillshield verify .mcp.json --lock mcp.lock
+```
+
+So does an agent folder with no `SKILL.md`:
+
+```bash
+skillshield lock --folder my-agent/ -o my-agent.lock
+skillshield verify my-agent/ --lock my-agent.lock
+```
+
+Give each of these its own lock file with `-o`, as above. `lock` writes `skillshield.lock` by default and replaces what was there, including the lock of your skills.
+
+Some skills cannot be locked. A skill that fetches its instructions from a URL at run time (SG-006) can change with no file changing, so it is recorded with `"lockable": false` and `verify` lists it at the end of every report. With `--strict`, `lock` still writes the file but exits 1 when it finds such a skill:
+
+```bash
+skillshield lock ./skills/ --strict
+```
+
+### 4. Verify locally and in CI
+
+```bash
+skillshield verify ./skills/
+```
+
+`verify` compares the skills with `skillshield.lock`: exit 0 when nothing changed, exit 1 with a list of changed, new and missing skills when something did.
+
+The same check runs in CI through the Action's `verify` mode, which fails the job on any change:
+
+```yaml
+- uses: actions/checkout@v7
+- uses: skillshield-hq/skillshield@v1
+  with:
+    mode: verify
+    path: skills
+```
+
+The full workflow is in [Quick start](#quick-start), and the step outputs are in [Running in CI](docs/ci.md#github-action).
+
+### 5. When `verify` fails
+
+A failure means that a skill is no longer the one you reviewed, not that it is malicious. Look at what changed before you lock again:
+
+```bash
+git diff -- skills/
+skillshield verify ./skills/ --rescan --ignore-file .skillshield-ignore
+```
+
+`--rescan` scans only the added and changed files and reports only the findings that are not in the lock. No new finding does not mean the change is safe, so read the diff too.
+
+- **You expected the change and it is safe:** accept any new finding you reviewed (step 2), then lock again and commit the new lock file with the change.
+- **You did not expect it, or it looks wrong:** restore the reviewed version or remove the skill. Do not lock it again, because that would record the change as reviewed.
+
+```bash
+skillshield lock ./skills/
+git add skills/ skillshield.lock .skillshield-ignore
+git commit -m "Update reviewed skills"
+```
+
 ## What it detects
 
 52 rules. SG-101 to SG-108 read MCP server replies saved as `.json` or `.jsonl` files, SG-109 a saved A2A agent card, and SG-110 compares the tool names of the MCP listings scanned together ([MCP servers](docs/mcp.md)). The rest read the files a scan opens, as described below the table:
