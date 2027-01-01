@@ -1,4 +1,4 @@
-"""The README's rules table and rule counts match the rules SkillShield ships."""
+"""Check the README's translation links, rules table and rule counts."""
 
 import re
 from pathlib import Path
@@ -8,6 +8,16 @@ from skillshield.rules import ALL_RULES
 README = Path(__file__).resolve().parent.parent / "README.md"
 # The first three cells of a row; columns after Name are not compared here.
 ROW = re.compile(r"\|\s*(SG-\d{3})\s*\|\s*([A-Z]+)\s*\|\s*([^|]+?)\s*\|")
+
+
+def test_simplified_chinese_readme_links_both_ways():
+    languages = next(
+        line for line in README.read_text("utf-8").splitlines() if line.startswith("Read this in")
+    )
+    path = "docs/translations/README.zh-CN.md"
+    assert f"[简体中文]({path})" in languages
+    notice = (README.parent / path).read_text("utf-8").splitlines()[0]
+    assert "](../../README.md)" in notice
 
 
 def _what_it_detects() -> str:
