@@ -29,7 +29,7 @@ Your avatar could be next: [pick a good first issue](https://github.com/skillshi
 Four ways in, from a few minutes to a weekend:
 
 - **Close a detection gap.** Each attack SkillShield misses today is a sample in the red-team tests, marked as a known gap, with an open [detection-gap issue](https://github.com/skillshield-hq/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap). Catch the sample and the gap is closed.
-- **Add your language.** Prompt-injection phrases are matched in 13 languages. If you speak another, or spot a common phrasing that slips through in one of them, a few patterns and tests make a real difference.
+- **Add your language.** Prompt-injection phrases are matched in 14 languages. If you speak another, or spot a common phrasing that slips through in one of them, a few patterns and tests make a real difference.
 - **Report a false positive.** If SkillShield flags a skill that is safe, [report it](https://github.com/skillshield-hq/skillshield/issues/new?template=false_positive.yml) with the text. Each one makes the rules sharper.
 - **Improve the docs.** If something here was unclear, it will be unclear to the next person too.
 
