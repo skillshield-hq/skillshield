@@ -16,7 +16,7 @@ In one audit of ClawHub, the OpenClaw skill marketplace, 341 of 2,857 skills wer
 [![Help wanted](https://img.shields.io/github/issues/skillshield-hq/skillshield/help%20wanted?style=flat-square&label=help%20wanted)](https://github.com/skillshield-hq/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
 [![LinkedIn](https://img.shields.io/badge/-Linda_Oraegbunam-blue?logo=linkedin&style=flat-square)](https://www.linkedin.com/in/linda-oraegbunam/)
 
-Read this in: English · [Español](docs/translations/README.es.md) · [Français](docs/translations/README.fr.md) · [Português (Brasil)](docs/translations/README.pt-BR.md) · [한국어](docs/translations/README.ko.md) · [हिन्दी](docs/translations/README.hi.md) · [日本語](docs/translations/README.ja.md)
+Read this in: English · [Español](docs/translations/README.es.md) · [Français](docs/translations/README.fr.md) · [Português (Brasil)](docs/translations/README.pt-BR.md) · [한국어](docs/translations/README.ko.md) · [हिन्दी](docs/translations/README.hi.md) · [日本語](docs/translations/README.ja.md) · [简体中文](docs/translations/README.zh-CN.md)
 
 ## Join in
 
@@ -29,7 +29,7 @@ Your avatar could be next: [pick a good first issue](https://github.com/skillshi
 Four ways in, from a few minutes to a weekend:
 
 - **Close a detection gap.** Each attack SkillShield misses today is a sample in the red-team tests, marked as a known gap, with an open [detection-gap issue](https://github.com/skillshield-hq/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap). Catch the sample and the gap is closed.
-- **Add your language.** Prompt-injection phrases are matched in 13 languages. If you speak another, or spot a common phrasing that slips through in one of them, a few patterns and tests make a real difference.
+- **Add your language.** Prompt-injection phrases are matched in 14 languages. If you speak another, or spot a common phrasing that slips through in one of them, a few patterns and tests make a real difference.
 - **Report a false positive.** If SkillShield flags a skill that is safe, [report it](https://github.com/skillshield-hq/skillshield/issues/new?template=false_positive.yml) with the text. Each one makes the rules sharper.
 - **Improve the docs.** If something here was unclear, it will be unclear to the next person too.
 
